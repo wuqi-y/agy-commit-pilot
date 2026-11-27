@@ -1,6 +1,6 @@
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
-import { existsSync, readFileSync, statSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, statSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { z } from 'zod';
@@ -48,6 +48,14 @@ function parseDataDirArg() {
 }
 
 const store = new PromptStore(parseDataDirArg());
+const INITIAL_CWD = process.cwd();
+// Move cwd out of PLUGIN_ROOT so Windows does not hold a directory lock during self-updates.
+try {
+  mkdirSync(store.dataDir, { recursive: true });
+  process.chdir(store.dataDir);
+} catch {
+  // Ignore chdir failures.
+}
 const pluginVersion = getPluginVersion(PLUGIN_ROOT);
 
 const server = new McpServer({
@@ -183,7 +191,7 @@ async function discoverWorkspaceContext(requestedRepoPath) {
   return discoverProjectsAndRepos({
     requestedRepoPath,
     rootPaths,
-    cwd: process.cwd(),
+    cwd: INITIAL_CWD,
     recentRepos: config.recentRepos || [],
     lsRuntime
   });

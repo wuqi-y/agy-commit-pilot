@@ -12,6 +12,15 @@ function getRuntimeFile() {
   return join(dir, 'ls-runtime.json');
 }
 
+// Release cwd from the plugin directory so Windows self-updates never hit EBUSY on sidecars/bridge.
+try {
+  const dataDir = join(getAppDataDir(), 'plugin_data', 'agy-commit-pilot');
+  mkdirSync(dataDir, { recursive: true });
+  process.chdir(dataDir);
+} catch {
+  // Ignore chdir errors.
+}
+
 function writeRuntimeState() {
   const lsAddress = process.env.ANTIGRAVITY_LS_ADDRESS || '';
   const csrfToken = process.env.ANTIGRAVITY_CSRF_TOKEN || '';

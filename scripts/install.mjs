@@ -15,6 +15,7 @@ import {
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { replaceDirectorySafely } from '../server/fs-swap.mjs';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const DEFAULT_SOURCE = resolve(__dirname, '..');
@@ -131,7 +132,6 @@ export async function installPlugin({
   const backupDir = join(paths.dataDir, 'backups', stamp);
   mkdirSync(stageDir, { recursive: true });
 
-  let movedOldToBackup = false;
   try {
     for (const item of RUNTIME_ITEMS) {
       const from = join(srcRoot, item);
@@ -162,30 +162,23 @@ export async function installPlugin({
     };
     writeFileSync(join(stageDir, '.install-manifest.json'), JSON.stringify(manifest, null, 2) + '\n', { mode: 0o600 });
 
-    if (existsSync(paths.installedDir) || (() => { try { lstatSync(paths.installedDir); return true; } catch { return false; } })()) {
-      const st = lstatSync(paths.installedDir);
-      if (st.isSymbolicLink()) {
-        unlinkSync(paths.installedDir);
-      } else {
-        mkdirSync(dirname(backupDir), { recursive: true });
-        renameSync(paths.installedDir, backupDir);
-        movedOldToBackup = true;
+    let previousManifest = null;
+    const oldManifestPath = join(paths.installedDir, '.install-manifest.json');
+    if (existsSync(oldManifestPath)) {
+      try {
+        previousManifest = JSON.parse(readFileSync(oldManifestPath, 'utf8'));
+      } catch {
+        previousManifest = null;
       }
     }
 
-    renameSync(stageDir, paths.installedDir);
-
-    // Post-install integrity check.
-    for (const f of files) {
-      const target = join(paths.installedDir, f.path);
-      if (!existsSync(target) || sha256(readFileSync(target)) !== f.sha256) {
-        throw new Error(`安装校验失败：${f.path}`);
-      }
-    }
-
-    if (movedOldToBackup && existsSync(backupDir)) {
-      rmSync(backupDir, { recursive: true, force: true });
-    }
+    replaceDirectorySafely({
+      sourceDir: stageDir,
+      targetDir: paths.installedDir,
+      backupDir,
+      previousManifest,
+      verifyFiles: files
+    });
 
     const refresh = await refreshMcpIfRunning();
     return {
@@ -197,15 +190,6 @@ export async function installPlugin({
       dataDir: paths.dataDir,
       refresh
     };
-  } catch (err) {
-    if (movedOldToBackup && existsSync(backupDir) && !existsSync(paths.installedDir)) {
-      try {
-        renameSync(backupDir, paths.installedDir);
-      } catch {
-        // Best-effort rollback.
-      }
-    }
-    throw err;
   } finally {
     if (existsSync(stageDir)) {
       rmSync(stageDir, { recursive: true, force: true });

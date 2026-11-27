@@ -1,5 +1,4 @@
 import { execFile } from 'node:child_process';
-import { createHash } from 'node:crypto';
 import {
   cpSync,
   existsSync,
@@ -16,15 +15,14 @@ import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
+import { replaceDirectorySafely, sha256Bytes } from './fs-swap.mjs';
 
 const execFileAsync = promisify(execFile);
 const __dirname = dirname(fileURLToPath(import.meta.url));
 export const PLUGIN_ROOT = resolve(__dirname, '..');
 export const DEFAULT_GITHUB_REPO = 'wuqi-y/agy-commit-pilot';
 
-export function sha256Bytes(buf) {
-  return createHash('sha256').update(buf).digest('hex');
-}
+export { sha256Bytes };
 
 export function readInstalledManifest(pluginRoot = PLUGIN_ROOT) {
   const manifestPath = join(pluginRoot, '.install-manifest.json');
@@ -352,6 +350,7 @@ export async function applyGithubReleaseUpdate(
   {
     fetchImpl = fetch,
     execFileImpl = execFileAsync,
+    renameSyncImpl = renameSync,
     dataDir = resolveDefaultDataDir(),
     repoOverride
   } = {}
@@ -379,7 +378,6 @@ export async function applyGithubReleaseUpdate(
   const archivePath = join(stageRoot, info.assetName || 'release.tar.gz');
 
   mkdirSync(extractDir, { recursive: true });
-  let movedOldToBackup = false;
 
   try {
     const res = await fetchImpl(info.assetUrl, {
@@ -451,25 +449,15 @@ export async function applyGithubReleaseUpdate(
       mode: 0o600
     });
 
-    if (existsSync(pluginRoot)) {
-      mkdirSync(dirname(backupDir), { recursive: true });
-      renameSync(pluginRoot, backupDir);
-      movedOldToBackup = true;
-    }
-
-    mkdirSync(dirname(pluginRoot), { recursive: true });
-    renameSync(newRoot, pluginRoot);
-
-    for (const f of files) {
-      const target = join(pluginRoot, f.path);
-      if (!existsSync(target) || sha256Bytes(readFileSync(target)) !== f.sha256) {
-        throw new Error(`更新文件校验失败：${f.path}`);
-      }
-    }
-
-    if (movedOldToBackup && existsSync(backupDir)) {
-      rmSync(backupDir, { recursive: true, force: true });
-    }
+    const previousManifest = readInstalledManifest(pluginRoot);
+    const swapResult = replaceDirectorySafely({
+      sourceDir: newRoot,
+      targetDir: pluginRoot,
+      backupDir,
+      previousManifest,
+      verifyFiles: files,
+      renameSyncImpl
+    });
 
     let refresh = { refreshed: false };
     try {
@@ -492,19 +480,10 @@ export async function applyGithubReleaseUpdate(
       applied: true,
       version: manifest.version,
       releaseTag: info.releaseTag,
+      strategy: swapResult.strategy,
       refresh,
       updateInfo: nextInfo
     };
-  } catch (err) {
-    if (movedOldToBackup && existsSync(backupDir)) {
-      try {
-        if (existsSync(pluginRoot)) rmSync(pluginRoot, { recursive: true, force: true });
-        renameSync(backupDir, pluginRoot);
-      } catch {
-        // Ignore rollback failure.
-      }
-    }
-    throw err;
   } finally {
     try {
       if (existsSync(stageRoot)) rmSync(stageRoot, { recursive: true, force: true });

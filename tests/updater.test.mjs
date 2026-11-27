@@ -162,3 +162,66 @@ test('applyGithubReleaseUpdate verifies sha256, updates atomically, and preserve
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('applyGithubReleaseUpdate falls back to in-place-sync when directory rename throws EBUSY (Windows lock)', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'cp-upd-ebusy-'));
+  try {
+    const pluginDir = join(dir, 'plugin');
+    const dataDir = join(dir, 'data');
+    makeInstalledPlugin(pluginDir, '0.1.0');
+    writeFileSync(join(pluginDir, 'obsolete.txt'), 'stale');
+    writeFileSync(
+      join(pluginDir, '.install-manifest.json'),
+      JSON.stringify({
+        name: 'agy-commit-pilot',
+        version: '0.1.0',
+        mode: 'github-release',
+        files: [{ path: 'obsolete.txt', sha256: '0'.repeat(64) }]
+      })
+    );
+
+    const { buf, sha } = makeReleaseArchive(dir, '0.2.2');
+    const releaseJson = {
+      tag_name: 'v0.2.2',
+      name: 'v0.2.2',
+      assets: [
+        {
+          name: 'agy-commit-pilot-v0.2.2.tar.gz',
+          browser_download_url: 'https://downloads.example/bundle.tar.gz',
+          size: buf.length
+        },
+        {
+          name: 'agy-commit-pilot-v0.2.2.tar.gz.sha256',
+          browser_download_url: 'https://downloads.example/bundle.tar.gz.sha256',
+          size: 80
+        }
+      ]
+    };
+
+    const fakeFetch = async (url) => {
+      if (url.includes('/releases/latest')) return { ok: true, status: 200, json: async () => releaseJson };
+      if (url.endsWith('.sha256')) return { ok: true, status: 200, text: async () => `${sha}  bundle.tar.gz\n` };
+      return { ok: true, status: 200, arrayBuffer: async () => buf };
+    };
+
+    const ebusyRename = () => {
+      const err = new Error('EBUSY: resource busy or locked');
+      err.code = 'EBUSY';
+      throw err;
+    };
+
+    const res = await applyGithubReleaseUpdate(pluginDir, {
+      fetchImpl: fakeFetch,
+      renameSyncImpl: ebusyRename,
+      dataDir
+    });
+    assert.equal(res.applied, true);
+    assert.equal(res.strategy, 'in-place-sync');
+    assert.equal(res.version, '0.2.2');
+    assert.match(readFileSync(join(pluginDir, 'dist', 'app.html'), 'utf8'), /v2/);
+    assert.equal(existsSync(join(pluginDir, 'obsolete.txt')), false);
+    assert.ok(existsSync(join(pluginDir, 'node_modules', 'demo-dep', 'index.js')));
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
