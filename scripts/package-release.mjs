@@ -14,7 +14,7 @@ const RUNTIME_ITEMS = [
   'package.json',
   'package-lock.json',
   'README.md',
-  'README.zh-CN.md',
+  'README.en.md',
   'assets',
   'rules',
   'skills',

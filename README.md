@@ -1,47 +1,48 @@
 # Commit Pilot (`agy-commit-pilot`)
 
-**English** | [简体中文](README.zh-CN.md)
+**简体中文** | [English](README.en.md)
 
-An **Antigravity 2.0 MCP App** plugin for visual Git staging (`git add`), side-by-side Diff preview, customizable AI Commit Message generation, and safe user-confirmed `git commit` — powered by **Antigravity App LS** with automatic fallback to **`agy CLI ACP`**.
+Antigravity 2.0 官方 **MCP App** 插件：提供可视化 Git 暂存（`git add`）、Unified Diff 预览、可配置 Prompt 的 AI Commit Message 生成（预览编辑、一键复制与确认提交），以及 **Antigravity App LS / `agy CLI ACP` 双引擎自动调度与透明原理标注**。
 
-![Commit Pilot Workspace](docs/screenshots/workspace-dark.png)
+![Commit Pilot 主界面](docs/screenshots/workspace-dark.png)
 
-## Features
+## 主要功能
 
-- **Native Antigravity Integration**: Mounts directly via official MCP App `global` (left sidebar) and `aux_pane` (side pane `+` menu) entrypoints — no client patches or debug ports required.
-- **Instant Project Switching & Native OS Folder Picker**:
-  - Automatically discovers active **Antigravity projects** (`~/.gemini/config/projects/*.json`), MCP workspace roots, and recent Git repositories, sorted by recent conversation activity.
-  - One-click **OS native directory picker** (`osascript` on macOS, PowerShell `FolderBrowserDialog` on Windows, `zenity`/`kdialog` on Linux) or manual path input.
-- **Collapsible Source Control Sidebar & Resizable Split Panes**:
-  - Collapsible **Staged Changes** and **Changes** sections with quick-action icons (`+` stage all, `-` unstage all, per-file stage/unstage/discard) and line diff stats.
-  - Draggable vertical and horizontal splitters to freely resize the file tree, Unified Diff viewer, and commit editor.
-- **Customizable Prompts & Dual-Mode Editor**:
-  - Built-in templates (*Detailed Chinese Conventional*, *English Conventional*, *One-Liner*) plus custom prompts supporting `{{diff}}`, `{{stat}}`, `{{branch}}`, `{{recent_commits}}`, and `{{files}}`.
-  - Switch between raw text editing and structured Conventional Commit fields (`type`, `scope`, `subject`, `body`), with clipboard copy and generation history.
-- **Dual-Engine AI Scheduling & Transparency**:
-  1. **Primary — Antigravity App (LS `ConversationService`)**: Reuses your running Antigravity session via `CreateConversation` and cleans up the ephemeral conversation via `DeleteConversation` right after reading the result.
-  2. **Fallback — `agy CLI ACP`**: Spawns `agy acp --disable-telemetry` over stdio JSON-RPC 2.0 when LS credentials are unavailable or fail, transparently displaying the active engine and fallback reason.
-- **Zero-Auto-Commit Safety & Fast Preload**:
-  - Never executes `git commit` automatically during generation; requires explicit user confirmation.
-  - Preloads `dist/app.html` and workspace/Git state in memory on server startup so opening the panel feels instantaneous.
+- **官方全局侧栏与右侧栏入口**：通过 MCP App 原生 `global` 与 `aux_pane` 入口挂载，无需修改客户端或开启调试端口。
+- **一键选择当前项目 & 唤醒系统文件选择器**：
+  - 自动发现 **Antigravity 当前项目列表**（读取 `~/.gemini/config/projects/*.json` 并结合近期对话活跃度排序）、工作区根目录与历史仓库。
+  - 支持直接点击按钮**唤醒操作系统原生文件夹选择器**（macOS `osascript`、Windows `FolderBrowserDialog`、Linux `zenity`/`kdialog`），也支持手动输入仓库路径切换。
+- **可折叠快捷分区 & 可拖动分隔面板**：
+  - 左侧采用「**暂存的更改**」「**更改**」可折叠快捷区域，标题栏集成全部暂存/取消暂存图标与计数徽标，文件行支持单文件暂存、取消暂存、丢弃改动与增删行数统计。
+  - 左右文件栏与右侧上下 Diff / Commit 编辑区均支持平滑拖动调整尺寸。
+- **可配置 Prompt 与双模式编辑器**：
+  - 内置「标准中文详尽版（默认）」「English Conventional」「极简单行版」，支持自定义模板变量（`{{diff}}`、`{{stat}}`、`{{branch}}`、`{{recent_commits}}`、`{{files}}`）。
+  - 支持纯文本预览直编与结构化字段编辑（`type`、`scope`、`subject`、`body`），附带生成历史回溯（按项目隔离）与一键复制。
+- **双引擎调用与原理标注**：
+  1. **首选 Antigravity App**：复用运行中 Antigravity Language Server 的 `ConversationService` 创建临时会话生成结果，并在读取后立即调用 `DeleteConversation` 自动清理，不污染历史会话列表。
+  2. **自动降级 `agy CLI ACP`**：当 App LS 凭证不可用或调用失败时，自动拉起 `agy acp --disable-telemetry` stdio JSON-RPC 会话流式生成，并在界面明确标注实际使用的引擎与降级原因。
+- **安全提交、预加载加速与 GitHub 在线更新**：
+  - 生成阶段绝不自动执行 `git commit`，仅在手动暂存并二次确认后提交。
+  - MCP 服务启动后自动在后台预热前端资源 `dist/app.html` 与默认仓库状态，面板首屏秒出骨架并静默同步最新变更。
+  - 支持通过公开 **GitHub Releases API** 在线检查并一键下载更新（自动校验 SHA-256 哈希，无需本地 Git 或任何 GitHub 账号权限）。
 
-## Screenshots
+## 界面截图
 
-### Project Switcher & Native Folder Picker
-![Project Switcher and OS Folder Picker](docs/screenshots/project-picker.png)
+### 当前项目切换与系统目录选择
+![当前项目切换与系统目录选择](docs/screenshots/project-picker.png)
 
-### Prompt Templates & Engine Configuration
-![Prompt Templates and Engine Settings](docs/screenshots/settings-modal.png)
+### Prompt 模板与双引擎配置弹窗
+![Prompt 模板与双引擎配置弹窗](docs/screenshots/settings-modal.png)
 
-## Installation & Updates
+## 安装、更新与卸载
 
-### Option 1: Install from GitHub Releases (No build tools required)
+### 方式一：通过 GitHub Release 压缩包安装（免编译，推荐）
 
-1. Download `agy-commit-pilot-v*.tar.gz` from [GitHub Releases](https://github.com/wuqi-y/agy-commit-pilot/releases/latest).
-2. Extract it into `~/.gemini/config/plugins/agy-commit-pilot` (macOS/Linux) or `%USERPROFILE%\.gemini\config\plugins\agy-commit-pilot` (Windows).
-3. Future updates can be checked and applied in one click inside **Settings → Version & Updates** (verified via SHA-256 checksums, no `git` required).
+1. 前往 [GitHub Releases](https://github.com/wuqi-y/agy-commit-pilot/releases/latest) 下载最新的 `agy-commit-pilot-v*.tar.gz` 预构建包。
+2. 解压至插件目录 `~/.gemini/config/plugins/agy-commit-pilot`（Windows 为 `%USERPROFILE%\.gemini\config\plugins\agy-commit-pilot`）。
+3. 后续直接在面板「**配置 → 版本与更新**」即可在线检查 GitHub Release 并一键下载更新（自动校验 SHA-256 哈希，无需本地 Git 或任何 GitHub 权限）。
 
-### Option 2: Install from Source
+### 方式二：从源码安装
 
 #### macOS / Linux / WSL2
 
@@ -51,14 +52,14 @@ cd agy-commit-pilot
 npm install
 npm run build
 
-# Standard copy install (preserves user config & prompts across updates)
+# 一键安装 / 覆盖更新（保留个人 Prompt 与配置）
 sh ./install.sh
 
-# Or symlink mode for development (source changes take effect on MCP refresh)
+# 开发软链模式（修改源码并刷新 MCP 后立即生效）
 sh ./install.sh --link
 ```
 
-#### Windows (PowerShell)
+#### Windows PowerShell
 
 ```powershell
 git clone https://github.com/wuqi-y/agy-commit-pilot.git
@@ -69,34 +70,38 @@ npm run build
 powershell -NoProfile -ExecutionPolicy Bypass -File .\install.ps1
 ```
 
-### Uninstall
+### 一键卸载
 
 ```bash
-# Keep personal config & prompt history (~/.gemini/antigravity/plugin_data/agy-commit-pilot)
+# 默认保留个人配置（~/.gemini/antigravity/plugin_data/agy-commit-pilot）
 sh ./uninstall.sh
 
-# Purge all plugin files and saved data
+# 彻底清理插件与全部配置数据
 sh ./uninstall.sh --purge
 ```
 
-## Development
+## 本地开发与测试
 
 ```bash
-# Run unit tests
+# 运行单元测试
 npm test
 
-# Type-check UI and build single-file MCP App bundle (dist/app.html)
+# TypeScript 类型检查与构建单文件 UI (dist/app.html)
 npx tsc --noEmit -p ui/tsconfig.json
 npm run build
+
+# 打包 GitHub Release 归档（输出到 release/）
+npm run package:release
 ```
 
-## Architecture Overview
+## 目录结构
 
-- `server/index.mjs` — MCP server (`open_commit_pilot` + `app_*` app-only tools), warm preload cache, and `ui://commit-pilot/app.html` resource.
-- `server/project-discovery.mjs` — Discovers Antigravity projects, recent conversation activity, workspace roots, and Git repo roots.
-- `server/dir-picker.mjs` — Cross-platform native OS folder picker (`darwin` / `win32` / `linux`).
-- `server/git-service.mjs` — Safe Git status, diff, stage, unstage, discard, diff collection, and commit execution.
-- `server/ai-engine.mjs` — Dual-engine commit message generation (`app-ls` + `cli-acp` fallback).
-- `server/prompt-store.mjs` — Atomic config, custom prompt, recent repos, and history persistence.
-- `sidecars/bridge/main.mjs` — Lightweight background bridge exposing active Antigravity LS runtime metadata.
-- `ui/` — React + TypeScript + Vite single-file MCP App UI (`vite-plugin-singlefile`).
+- `server/index.mjs`：MCP Server 主入口（`open_commit_pilot` 及 `app_*` 内部工具、预加载缓存与 UI 资源注册）。
+- `server/project-discovery.mjs`：Antigravity 项目发现、活跃度排序与 Git 仓库识别。
+- `server/dir-picker.mjs`：跨平台原生文件系统目录选择器。
+- `server/git-service.mjs`：Git 状态、Diff 预览、暂存/取消暂存/丢弃与提交封装。
+- `server/ai-engine.mjs`：`app-ls` 与 `cli-acp` 双引擎调度实现。
+- `server/prompt-store.mjs`：配置、自定义 Prompt 与按项目隔离的历史记录原子持久化。
+- `server/updater.mjs`：GitHub Release 在线检查、SHA-256 校验与原子更新。
+- `sidecars/bridge/main.mjs`：轻量后台桥接进程，同步运行中的 Antigravity LS 运行时信息。
+- `ui/`：基于 React + TypeScript + Vite (`vite-plugin-singlefile`) 构建的 MCP App 前端界面。
