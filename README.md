@@ -85,6 +85,19 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\install.ps1
 
 ### 一键卸载
 
+#### 让 AI 帮你一键卸载（点击代码块右上角复制发给 AI）
+
+```text
+请帮我卸载 Antigravity 插件 Commit Pilot（agy-commit-pilot）：
+1. 如果存在插件内置卸载脚本，先优先运行 node ~/.gemini/config/plugins/agy-commit-pilot/scripts/uninstall.mjs（Windows 为 %USERPROFILE%\.gemini\config\plugins\agy-commit-pilot\scripts\uninstall.mjs）；若没有脚本，直接移除插件目录（软链用 unlink，目录用递归删除）：
+   - macOS / Linux：~/.gemini/config/plugins/agy-commit-pilot
+   - Windows：%USERPROFILE%\.gemini\config\plugins\agy-commit-pilot
+2. 默认保留个人配置与 Prompt 历史目录（~/.gemini/antigravity/plugin_data/agy-commit-pilot）；除非我明确要求彻底清除数据，否则不要删除该目录。
+3. 卸载完成后，如果当前处于 Antigravity 运行环境（存在 ANTIGRAVITY_LS_ADDRESS 与 ANTIGRAVITY_CSRF_TOKEN），调用 LanguageServerService/RefreshMcpServers 刷新 MCP 插件状态，并向我汇报卸载结果。
+```
+
+#### 命令行卸载
+
 ```bash
 # 默认保留个人配置（~/.gemini/antigravity/plugin_data/agy-commit-pilot）
 sh ./uninstall.sh

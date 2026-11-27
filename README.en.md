@@ -85,6 +85,19 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\install.ps1
 
 ### Uninstall
 
+#### Let AI Uninstall It for You (Click Copy & Paste to Your AI Assistant)
+
+```text
+Please uninstall the Antigravity plugin Commit Pilot (agy-commit-pilot) for me:
+1. If present, run node ~/.gemini/config/plugins/agy-commit-pilot/scripts/uninstall.mjs (or %USERPROFILE%\.gemini\config\plugins\agy-commit-pilot\scripts\uninstall.mjs on Windows); otherwise remove the plugin directory or symlink directly:
+   - macOS / Linux: ~/.gemini/config/plugins/agy-commit-pilot
+   - Windows: %USERPROFILE%\.gemini\config\plugins\agy-commit-pilot
+2. By default, preserve my personal settings and prompt history under ~/.gemini/antigravity/plugin_data/agy-commit-pilot unless I explicitly ask to purge all data.
+3. If running inside Antigravity (ANTIGRAVITY_LS_ADDRESS and ANTIGRAVITY_CSRF_TOKEN are set), refresh MCP plugins via LanguageServerService/RefreshMcpServers and confirm the result.
+```
+
+#### Uninstall via CLI
+
 ```bash
 # Keep personal config & prompt history (~/.gemini/antigravity/plugin_data/agy-commit-pilot)
 sh ./uninstall.sh
