@@ -35,7 +35,15 @@ Antigravity 2.0 官方 **MCP App** 插件：提供可视化 Git 暂存（`git ad
 
 ## 安装、更新与卸载
 
-### macOS / Linux / WSL2
+### 方式一：通过 GitHub Release 压缩包安装（免编译，推荐）
+
+1. 前往 [GitHub Releases](https://github.com/wuqi-y/agy-commit-pilot/releases/latest) 下载最新的 `agy-commit-pilot-v*.tar.gz` 预构建包。
+2. 解压至插件目录 `~/.gemini/config/plugins/agy-commit-pilot`（Windows 为 `%USERPROFILE%\.gemini\config\plugins\agy-commit-pilot`）。
+3. 后续直接在面板「**配置 → 版本与更新**」即可在线检查 GitHub Release 并一键下载更新（自动校验 SHA-256 哈希，无需本地 Git 或任何 GitHub 权限）。
+
+### 方式二：从源码安装
+
+#### macOS / Linux / WSL2
 
 ```bash
 git clone https://github.com/wuqi-y/agy-commit-pilot.git
@@ -50,7 +58,7 @@ sh ./install.sh
 sh ./install.sh --link
 ```
 
-### Windows PowerShell
+#### Windows PowerShell
 
 ```powershell
 git clone https://github.com/wuqi-y/agy-commit-pilot.git

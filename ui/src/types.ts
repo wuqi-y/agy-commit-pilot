@@ -77,10 +77,23 @@ export interface EngineInfo {
 
 export interface UpdateInfo {
   currentVersion: string;
+  latestVersion?: string | null;
   sourceVersion: string | null;
+  repository?: string;
+  channel?: 'github-release' | 'local-source';
   mode: string;
   sourceRoot: string;
+  releaseTag?: string;
+  releaseName?: string;
+  releaseNotes?: string;
+  releaseUrl?: string;
+  publishedAt?: string;
+  assetName?: string;
+  assetSize?: number;
   hasUpdate: boolean;
+  canAutoApply?: boolean;
+  checkedAt?: string;
+  error?: string;
   reason: string;
 }
 

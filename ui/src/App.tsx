@@ -797,6 +797,13 @@ export function App() {
             setUpdateInfo(res.updateInfo);
             return res;
           }}
+          onOpenExternalLink={(url) => {
+            if (app?.getHostCapabilities()?.openLinks) {
+              app.openLink({ url }).catch(() => window.open(url, '_blank', 'noopener,noreferrer'));
+            } else {
+              window.open(url, '_blank', 'noopener,noreferrer');
+            }
+          }}
         />
       )}
     </div>

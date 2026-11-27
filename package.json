@@ -1,16 +1,21 @@
 {
   "name": "agy-commit-pilot",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "type": "module",
   "license": "MIT",
   "description": "AI Git Commit message generator with visual staging, diff preview, and Antigravity App LS / agy ACP dual-engine support.",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/wuqi-y/agy-commit-pilot.git"
+  },
   "engines": {
     "node": ">=22.0.0"
   },
   "scripts": {
     "build": "node scripts/build.mjs",
     "test": "node --test tests/*.test.mjs",
+    "package:release": "node scripts/package-release.mjs",
     "install:local": "node scripts/install.mjs",
     "install:link": "node scripts/install.mjs --link",
     "uninstall:local": "node scripts/uninstall.mjs"

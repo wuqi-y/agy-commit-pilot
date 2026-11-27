@@ -24,7 +24,12 @@ import {
 } from './git-service.mjs';
 import { discoverProjectsAndRepos } from './project-discovery.mjs';
 import { PRESET_PROMPTS, PromptStore } from './prompt-store.mjs';
-import { checkLocalSourceUpdate, getPluginVersion } from './updater.mjs';
+import {
+  applyGithubReleaseUpdate,
+  checkGithubReleaseUpdate,
+  checkLocalSourceUpdate,
+  getPluginVersion
+} from './updater.mjs';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const PLUGIN_ROOT = resolve(__dirname, '..');
@@ -124,14 +129,39 @@ function patchWarmCache(patch) {
 
 let cachedUpdateInfo = null;
 let cachedUpdateAt = 0;
+let cachedGithubUpdate = null;
+let cachedGithubCheckedAt = 0;
+let inflightGithubCheck = null;
 
 function getCachedUpdateInfo() {
+  if (cachedGithubUpdate && Date.now() - cachedGithubCheckedAt < 10 * 60_000) {
+    return cachedGithubUpdate;
+  }
   if (cachedUpdateInfo && Date.now() - cachedUpdateAt < 30_000) {
     return cachedUpdateInfo;
   }
   cachedUpdateInfo = checkLocalSourceUpdate(PLUGIN_ROOT);
   cachedUpdateAt = Date.now();
   return cachedUpdateInfo;
+}
+
+function refreshGithubUpdateInBackground() {
+  if (inflightGithubCheck) return inflightGithubCheck;
+  if (cachedGithubUpdate && Date.now() - cachedGithubCheckedAt < 10 * 60_000) {
+    return Promise.resolve(cachedGithubUpdate);
+  }
+  inflightGithubCheck = checkGithubReleaseUpdate(PLUGIN_ROOT)
+    .then((info) => {
+      cachedGithubUpdate = info;
+      cachedGithubCheckedAt = Date.now();
+      patchWarmCache({ updateInfo: info });
+      return info;
+    })
+    .catch(() => null)
+    .finally(() => {
+      inflightGithubCheck = null;
+    });
+  return inflightGithubCheck;
 }
 
 function getEngineAvailability() {
@@ -226,6 +256,7 @@ function triggerPreload() {
   }
   getEngineAvailability();
   getCachedUpdateInfo();
+  refreshGithubUpdateInBackground();
   if (!inflightWarmBootstrap) {
     inflightWarmBootstrap = buildBootstrapPayload(undefined)
       .catch(() => null)
@@ -638,13 +669,17 @@ server.registerTool(
   'app_check_update',
   {
     title: 'Check Plugin Update',
-    description: 'Check whether the source directory has newer plugin build.',
+    description: 'Check GitHub Releases (and local source if installed from local repo) for newer plugin versions.',
     inputSchema: {},
     _meta: APP_ONLY_META
   },
   async () => {
     try {
-      return okResult('ok', { updateInfo: checkLocalSourceUpdate(PLUGIN_ROOT) });
+      const updateInfo = await checkGithubReleaseUpdate(PLUGIN_ROOT);
+      cachedGithubUpdate = updateInfo;
+      cachedGithubCheckedAt = Date.now();
+      patchWarmCache({ updateInfo });
+      return okResult('ok', { updateInfo });
     } catch (err) {
       return errResult(err);
     }
@@ -655,23 +690,38 @@ server.registerTool(
   'app_apply_update',
   {
     title: 'Apply Plugin Update',
-    description: 'Synchronize plugin files from sourceRoot atomically.',
+    description: 'Download and atomically apply the latest GitHub Release (or local source build).',
     inputSchema: {},
     _meta: APP_ONLY_META
   },
   async () => {
     try {
-      const info = checkLocalSourceUpdate(PLUGIN_ROOT);
-      if (!info.sourceRoot || info.mode === 'link' || info.mode === 'source') {
-        return okResult('ok', { applied: false, updateInfo: info });
+      const result = await applyGithubReleaseUpdate(PLUGIN_ROOT, { dataDir: store.dataDir });
+      cachedGithubUpdate = result.updateInfo;
+      cachedGithubCheckedAt = Date.now();
+      cachedUpdateInfo = result.updateInfo;
+      cachedUpdateAt = Date.now();
+      patchWarmCache({ updateInfo: result.updateInfo });
+
+      if (result.applied) {
+        // Delay MCP server refresh slightly so the RPC response returns cleanly to the UI first.
+        const lsRuntime = resolveLsRuntime(store.dataDir);
+        if (lsRuntime?.lsAddress && lsRuntime?.csrfToken) {
+          setTimeout(() => {
+            fetch(`http://${lsRuntime.lsAddress}/exa.language_server_pb.LanguageServerService/RefreshMcpServers`, {
+              method: 'POST',
+              headers: {
+                'Content-Type': 'application/json',
+                'x-codeium-csrf-token': lsRuntime.csrfToken
+              },
+              body: JSON.stringify({ serverName: 'agy-commit-pilot_commit-pilot' }),
+              signal: AbortSignal.timeout(4000)
+            }).catch(() => {});
+          }, 350).unref?.();
+        }
       }
-      const { installPlugin } = await import('../scripts/install.mjs');
-      const result = await installPlugin({ source: info.sourceRoot });
-      return okResult('ok', {
-        applied: true,
-        result,
-        updateInfo: checkLocalSourceUpdate(PLUGIN_ROOT)
-      });
+
+      return okResult('ok', result);
     } catch (err) {
       return errResult(err);
     }

@@ -1,4 +1,4 @@
-import { RefreshCw, RotateCcw, Save, X } from 'lucide-react';
+import { ExternalLink, RefreshCw, RotateCcw, Save, X } from 'lucide-react';
 import { useMemo, useState } from 'react';
 import type { EngineAvailability, PluginConfig, PresetPrompt, UpdateInfo } from '../types';
 import { CustomSelect } from './CustomSelect';
@@ -38,6 +38,7 @@ interface Props {
   onSaveConfig: (patch: Partial<PluginConfig>) => Promise<void>;
   onCheckUpdate: () => Promise<UpdateInfo>;
   onApplyUpdate: () => Promise<{ applied: boolean; updateInfo: UpdateInfo }>;
+  onOpenExternalLink?: (url: string) => void;
 }
 
 export function SettingsModal({
@@ -48,7 +49,8 @@ export function SettingsModal({
   onClose,
   onSaveConfig,
   onCheckUpdate,
-  onApplyUpdate
+  onApplyUpdate,
+  onOpenExternalLink
 }: Props) {
   const [tab, setTab] = useState<'prompt' | 'engine' | 'update'>('prompt');
   const [draft, setDraft] = useState<PluginConfig>({ ...config });
@@ -261,11 +263,51 @@ export function SettingsModal({
         {tab === 'update' && (
           <div style={{ display: 'grid', gap: 10 }}>
             <div style={{ padding: 12, borderRadius: 8, border: '1px solid var(--cp-border)', display: 'grid', gap: 6 }}>
-              <div>当前运行版本：<strong>v{localUpdate.currentVersion}</strong></div>
+              <div className="cp-row">
+                <div>当前运行版本：<strong>v{localUpdate.currentVersion}</strong></div>
+                <span className="cp-pill">
+                  {localUpdate.channel === 'local-source' ? '本地源码通道' : 'GitHub Release 在线通道'}
+                </span>
+              </div>
+              {localUpdate.repository && (
+                <div className="cp-muted">开源仓库：{localUpdate.repository}</div>
+              )}
+              {localUpdate.latestVersion && (
+                <div>
+                  最新版本：<strong>v{localUpdate.latestVersion}</strong>
+                  {localUpdate.assetSize ? (
+                    <span className="cp-muted"> ({(localUpdate.assetSize / 1024).toFixed(0)} KiB)</span>
+                  ) : null}
+                </div>
+              )}
               <div>安装模式：<strong>{localUpdate.mode}</strong></div>
-              <div className="cp-muted">源码目录：{localUpdate.sourceRoot}</div>
+              {localUpdate.sourceRoot && (
+                <div className="cp-muted">本地路径：{localUpdate.sourceRoot}</div>
+              )}
               <div>状态：{localUpdate.reason}</div>
+              {localUpdate.publishedAt && (
+                <div className="cp-muted">
+                  发布时间：{new Date(localUpdate.publishedAt).toLocaleString()}
+                </div>
+              )}
             </div>
+
+            {localUpdate.releaseNotes && (
+              <div
+                style={{
+                  maxHeight: 130,
+                  overflow: 'auto',
+                  padding: 10,
+                  borderRadius: 8,
+                  border: '1px solid var(--cp-border)',
+                  background: 'var(--cp-bg-soft)',
+                  fontSize: 12,
+                  whiteSpace: 'pre-wrap'
+                }}
+              >
+                {localUpdate.releaseNotes}
+              </div>
+            )}
 
             <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
               <button
@@ -274,6 +316,7 @@ export function SettingsModal({
                 disabled={checking || updating}
                 onClick={async () => {
                   setChecking(true);
+                  setNotice('');
                   try {
                     const next = await onCheckUpdate();
                     setLocalUpdate(next);
@@ -282,28 +325,52 @@ export function SettingsModal({
                   }
                 }}
               >
-                <RefreshCw size={14} /> {checking ? '检查中...' : '检查源码更新'}
+                <RefreshCw size={14} className={checking ? 'cp-spin' : ''} />{' '}
+                {checking ? '正在检查 GitHub Release...' : '检查 GitHub 更新'}
               </button>
 
-              {localUpdate.hasUpdate && localUpdate.mode === 'copy' && (
+              {localUpdate.hasUpdate && (localUpdate.canAutoApply ?? localUpdate.mode === 'copy') && (
                 <button
                   type="button"
                   className="cp-btn cp-btn-primary"
                   disabled={updating}
                   onClick={async () => {
                     setUpdating(true);
+                    setNotice('');
                     try {
                       const res = await onApplyUpdate();
                       setLocalUpdate(res.updateInfo);
                       if (res.applied) {
-                        setNotice('更新同步成功，已保留全部个人 Prompt 与配置。');
+                        setNotice('在线更新并校验完成！个人配置已保留，请重新打开 Commit Pilot 面板以加载新界面。');
                       }
+                    } catch (err) {
+                      setNotice(`更新失败：${(err as Error).message}`);
                     } finally {
                       setUpdating(false);
                     }
                   }}
                 >
-                  {updating ? '正在同步更新...' : '一键同步更新'}
+                  {updating
+                    ? '正在下载并校验更新...'
+                    : localUpdate.channel === 'local-source'
+                      ? '一键同步本地构建'
+                      : `下载并更新到 v${localUpdate.latestVersion || ''}`}
+                </button>
+              )}
+
+              {localUpdate.releaseUrl && (
+                <button
+                  type="button"
+                  className="cp-btn"
+                  onClick={() => {
+                    if (onOpenExternalLink) {
+                      onOpenExternalLink(localUpdate.releaseUrl!);
+                    } else {
+                      window.open(localUpdate.releaseUrl, '_blank', 'noopener,noreferrer');
+                    }
+                  }}
+                >
+                  <ExternalLink size={13} /> 查看 GitHub Release
                 </button>
               )}
             </div>

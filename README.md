@@ -35,7 +35,15 @@ An **Antigravity 2.0 MCP App** plugin for visual Git staging (`git add`), side-b
 
 ## Installation & Updates
 
-### macOS / Linux / WSL2
+### Option 1: Install from GitHub Releases (No build tools required)
+
+1. Download `agy-commit-pilot-v*.tar.gz` from [GitHub Releases](https://github.com/wuqi-y/agy-commit-pilot/releases/latest).
+2. Extract it into `~/.gemini/config/plugins/agy-commit-pilot` (macOS/Linux) or `%USERPROFILE%\.gemini\config\plugins\agy-commit-pilot` (Windows).
+3. Future updates can be checked and applied in one click inside **Settings → Version & Updates** (verified via SHA-256 checksums, no `git` required).
+
+### Option 2: Install from Source
+
+#### macOS / Linux / WSL2
 
 ```bash
 git clone https://github.com/wuqi-y/agy-commit-pilot.git
@@ -50,7 +58,7 @@ sh ./install.sh
 sh ./install.sh --link
 ```
 
-### Windows (PowerShell)
+#### Windows (PowerShell)
 
 ```powershell
 git clone https://github.com/wuqi-y/agy-commit-pilot.git
