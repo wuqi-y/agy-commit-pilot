@@ -13,6 +13,10 @@ export interface RepoState {
   branch: string;
   ahead: number;
   behind: number;
+  remotes?: string[];
+  hasRemote?: boolean;
+  upstream?: string;
+  hasUpstream?: boolean;
   hasHead: boolean;
   headSha: string;
   headSubject: string;

@@ -16,6 +16,7 @@ import {
   discardFiles,
   getFileDiff,
   getRepoState,
+  pushChanges,
   resolveRepoRoot,
   stageAll,
   stageFiles,
@@ -628,7 +629,30 @@ server.registerTool(
   async ({ repoPath, message, amend = false }) => {
     try {
       const committed = await commitChanges(repoPath, { message, amend });
+      patchWarmCache({ repoState: committed.state });
       return okResult(`已提交 ${committed.sha}: ${committed.subject}`, committed);
+    } catch (err) {
+      return errResult(err);
+    }
+  }
+);
+
+server.registerTool(
+  'app_git_push',
+  {
+    title: 'Push Commits to Remote',
+    description: 'Push committed local branch changes to the configured Git remote repository.',
+    inputSchema: {
+      repoPath: z.string(),
+      setUpstream: z.boolean().optional()
+    },
+    _meta: APP_ONLY_META
+  },
+  async ({ repoPath, setUpstream = true }) => {
+    try {
+      const pushed = await pushChanges(repoPath, { setUpstream });
+      patchWarmCache({ repoState: pushed.state });
+      return okResult(`已推送 ${pushed.branch} -> ${pushed.upstream}`, pushed);
     } catch (err) {
       return errResult(err);
     }

@@ -3,7 +3,7 @@ import {
   applyHostStyleVariables,
   useApp
 } from '@modelcontextprotocol/ext-apps/react';
-import { FolderGit2, GitBranch, RefreshCw, Settings } from 'lucide-react';
+import { ArrowUpFromLine, FolderGit2, GitBranch, RefreshCw, Settings } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { CommitEditor } from './components/CommitEditor';
 import { DiffViewer } from './components/DiffViewer';
@@ -68,9 +68,14 @@ export function App() {
   const [lastEngineInfo, setLastEngineInfo] = useState<EngineInfo | null>(null);
   const [busy, setBusy] = useState(false);
   const [generatingRepos, setGeneratingRepos] = useState<Record<string, boolean>>({});
+  const [pushingRepos, setPushingRepos] = useState<Record<string, boolean>>({});
   const [committing, setCommitting] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
-  const [banner, setBanner] = useState<{ kind: 'error' | 'success' | 'info'; text: string } | null>(null);
+  const [banner, setBanner] = useState<{
+    kind: 'error' | 'success' | 'info';
+    text: string;
+    canPush?: boolean;
+  } | null>(null);
   const [sidebarWidth, setSidebarWidth] = useState(268);
   const [editorHeight, setEditorHeight] = useState(250);
   const [draggingSplit, setDraggingSplit] = useState<'vertical' | 'horizontal' | null>(null);
@@ -87,6 +92,7 @@ export function App() {
   currentDraftRef.current = { message: commitMessage, lastEngineInfo, scope };
 
   const generating = Boolean(repoState?.repoRoot && generatingRepos[repoState.repoRoot]);
+  const pushing = Boolean(repoState?.repoRoot && pushingRepos[repoState.repoRoot]);
 
   const applyBootstrap = useCallback((payload: BootstrapPayload) => {
     bootstrapReceivedRef.current = true;
@@ -563,12 +569,49 @@ export function App() {
       setLastEngineInfo(null);
       setBanner({
         kind: 'success',
-        text: `提交成功：${res.sha} - ${res.subject}`
+        text: `提交成功：${res.sha} - ${res.subject}`,
+        canPush: Boolean(res.state.hasRemote)
       });
     } catch (err) {
       setBanner({ kind: 'error', text: (err as Error).message });
     } finally {
       setCommitting(false);
+    }
+  };
+
+  const handlePush = async (targetRepo = repoState?.repoRoot) => {
+    if (!targetRepo) return;
+    setPushingRepos((prev) => ({ ...prev, [targetRepo]: true }));
+    setBanner(null);
+    try {
+      const res = await callTool<{
+        remote: string;
+        branch: string;
+        upstream: string;
+        upstreamSet: boolean;
+        output: string;
+        state: RepoState;
+      }>('app_git_push', {
+        repoPath: targetRepo,
+        setUpstream: true
+      });
+      if (activeRepoRef.current === targetRepo) {
+        setRepoState(res.state);
+      }
+      setBanner({
+        kind: 'success',
+        text: `推送成功：${res.branch} → ${res.upstream}`
+      });
+    } catch (err) {
+      if (activeRepoRef.current === targetRepo) {
+        setBanner({ kind: 'error', text: (err as Error).message });
+      }
+    } finally {
+      setPushingRepos((prev) => {
+        const next = { ...prev };
+        delete next[targetRepo];
+        return next;
+      });
     }
   };
 
@@ -651,15 +694,44 @@ export function App() {
           />
 
           {repoState && (
-            <span className="cp-pill">
-              <GitBranch size={12} />
-              <span>{repoState.branch}</span>
-              {(repoState.ahead > 0 || repoState.behind > 0) && (
+            <>
+              <span className="cp-pill">
+                <GitBranch size={12} />
+                <span>{repoState.branch}</span>
+                {(repoState.ahead > 0 || repoState.behind > 0) && (
+                  <span>
+                    ↑{repoState.ahead} ↓{repoState.behind}
+                  </span>
+                )}
+              </span>
+
+              <button
+                type="button"
+                className={`cp-btn cp-btn-sm ${
+                  repoState.hasRemote && (repoState.ahead > 0 || !repoState.hasUpstream)
+                    ? 'cp-btn-primary'
+                    : ''
+                }`.trim()}
+                disabled={!repoState.hasRemote || pushing || busy || committing}
+                onClick={() => handlePush()}
+                title={
+                  !repoState.hasRemote
+                    ? '当前仓库尚未配置远程仓库（remote）'
+                    : repoState.hasUpstream
+                      ? `推送到 ${repoState.upstream}`
+                      : `首次推送分支 ${repoState.branch} 并关联远程仓库`
+                }
+              >
+                <ArrowUpFromLine size={13} />
                 <span>
-                  ↑{repoState.ahead} ↓{repoState.behind}
+                  {pushing
+                    ? '推送中...'
+                    : repoState.ahead > 0
+                      ? `Push ↑${repoState.ahead}`
+                      : 'Push'}
                 </span>
-              )}
-            </span>
+              </button>
+            </>
           )}
         </div>
 
@@ -690,13 +762,26 @@ export function App() {
         <div style={{ padding: '8px 14px 0' }}>
           <div className={`cp-banner cp-banner-${banner.kind}`}>
             <span>{banner.text}</span>
-            <button
-              type="button"
-              className="cp-btn cp-btn-sm"
-              onClick={() => setBanner(null)}
-            >
-              关闭
-            </button>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+              {banner.canPush && repoState?.hasRemote && (
+                <button
+                  type="button"
+                  className="cp-btn cp-btn-sm cp-btn-primary"
+                  disabled={pushing || busy || committing}
+                  onClick={() => handlePush()}
+                >
+                  <ArrowUpFromLine size={12} />
+                  <span>{pushing ? '推送中...' : '立即 Push'}</span>
+                </button>
+              )}
+              <button
+                type="button"
+                className="cp-btn cp-btn-sm"
+                onClick={() => setBanner(null)}
+              >
+                关闭
+              </button>
+            </div>
           </div>
         </div>
       )}

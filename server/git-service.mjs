@@ -154,17 +154,27 @@ export async function getRepoState(repoPath) {
     throw new Error(`Not a Git repository: ${repoPath}`);
   }
 
-  const [statusRes, stagedNumRes, unstagedNumRes, headRes, logRes] = await Promise.all([
-    execGit(root, ['status', '--porcelain=v1', '-z', '-b', '-uall']),
-    execGit(root, ['diff', '--cached', '--numstat'], { allowFailure: true }),
-    execGit(root, ['diff', '--numstat'], { allowFailure: true }),
-    execGit(root, ['log', '-1', '--pretty=format:%h%x09%s'], { allowFailure: true }),
-    execGit(root, ['log', '-n', '5', '--pretty=format:%h %s'], { allowFailure: true })
-  ]);
+  const [statusRes, stagedNumRes, unstagedNumRes, headRes, logRes, remoteRes, upstreamRes] =
+    await Promise.all([
+      execGit(root, ['status', '--porcelain=v1', '-z', '-b', '-uall']),
+      execGit(root, ['diff', '--cached', '--numstat'], { allowFailure: true }),
+      execGit(root, ['diff', '--numstat'], { allowFailure: true }),
+      execGit(root, ['log', '-1', '--pretty=format:%h%x09%s'], { allowFailure: true }),
+      execGit(root, ['log', '-n', '5', '--pretty=format:%h %s'], { allowFailure: true }),
+      execGit(root, ['remote'], { allowFailure: true }),
+      execGit(root, ['rev-parse', '--abbrev-ref', '--symbolic-full-name', '@{u}'], {
+        allowFailure: true
+      })
+    ]);
 
   const parsed = parsePorcelainZ(statusRes.stdout);
   const stagedStats = parseNumstat(stagedNumRes.stdout || '');
   const unstagedStats = parseNumstat(unstagedNumRes.stdout || '');
+  const remotes = (remoteRes.ok ? remoteRes.stdout.trim() : '')
+    .split(/\r?\n/)
+    .map((r) => r.trim())
+    .filter(Boolean);
+  const upstream = upstreamRes.ok ? upstreamRes.stdout.trim() : '';
 
   const attachStats = (items, statsMap) =>
     items.map((item) => ({
@@ -182,6 +192,10 @@ export async function getRepoState(repoPath) {
     branch: parsed.branch,
     ahead: parsed.ahead,
     behind: parsed.behind,
+    remotes,
+    hasRemote: remotes.length > 0,
+    upstream,
+    hasUpstream: Boolean(upstream),
     hasHead: Boolean(headRes.ok && headParts[0]),
     headSha: headParts[0] || '',
     headSubject: headParts[1] || '',
@@ -415,4 +429,63 @@ export async function commitChanges(repoPath, { message, amend = false } = {}) {
   const headRes = await execGit(root, ['log', '-1', '--pretty=format:%h%x09%s']);
   const [sha = '', subject = ''] = headRes.stdout.trim().split('\t');
   return { sha, subject, state: await getRepoState(root) };
+}
+
+export async function pushChanges(repoPath, { setUpstream = true, remote } = {}) {
+  const root = await resolveRepoRoot(repoPath);
+  if (!root) throw new Error(`Not a Git repository: ${repoPath}`);
+
+  const state = await getRepoState(root);
+  if (!state.hasRemote) {
+    throw new Error('当前仓库尚未配置远程仓库（remote），请先添加 origin 后再推送');
+  }
+
+  const branchRes = await execGit(root, ['symbolic-ref', '--short', 'HEAD'], { allowFailure: true });
+  const branch = branchRes.ok ? branchRes.stdout.trim() : '';
+  if (!branch) {
+    throw new Error('当前处于游离 HEAD 状态，请先切换到具体分支后再推送');
+  }
+
+  let targetRemote = remote || (state.remotes.includes('origin') ? 'origin' : state.remotes[0]);
+  let args = ['push'];
+  let upstreamSet = false;
+
+  if (state.hasUpstream && state.upstream.includes('/')) {
+    targetRemote = state.upstream.split('/')[0];
+  } else {
+    args = setUpstream ? ['push', '-u', targetRemote, branch] : ['push', targetRemote, branch];
+    upstreamSet = Boolean(setUpstream);
+  }
+
+  const { stdout, stderr } = await new Promise((resolvePromise, rejectPromise) => {
+    execFile(
+      'git',
+      args,
+      {
+        cwd: root,
+        maxBuffer: MAX_BUFFER,
+        encoding: 'utf8',
+        timeout: 60_000,
+        env: { ...process.env, GIT_TERMINAL_PROMPT: '0' }
+      },
+      (err, out, errOut) => {
+        if (err) {
+          const detail = (errOut || out || err.message || '').trim();
+          rejectPromise(new Error(`git push 失败：${detail}`));
+          return;
+        }
+        resolvePromise({ stdout: out || '', stderr: errOut || '' });
+      }
+    );
+  });
+
+  const nextState = await getRepoState(root);
+  return {
+    remote: targetRemote,
+    branch,
+    upstream: nextState.upstream || `${targetRemote}/${branch}`,
+    upstreamSet,
+    output: [stdout, stderr].filter(Boolean).join('\n').trim(),
+    state: nextState
+  };
 }

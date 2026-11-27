@@ -10,6 +10,7 @@ import {
   getFileDiff,
   getRepoState,
   parsePorcelainZ,
+  pushChanges,
   stageFiles,
   unstageFiles
 } from '../server/git-service.mjs';
@@ -78,5 +79,49 @@ test('git-service supports visual stage, diff preview, unstage, and commit', asy
     assert.equal(committed.state.staged.length, 0);
   } finally {
     rmSync(repo, { recursive: true, force: true });
+  }
+});
+
+test('pushChanges pushes branch to bare remote and updates upstream/ahead counts', async () => {
+  const base = mkdtempSync(join(tmpdir(), 'cp-push-'));
+  const bare = join(base, 'remote.git');
+  const repo = join(base, 'local');
+  try {
+    mkdirSync(bare, { recursive: true });
+    execFileSync('git', ['init', '--bare'], { cwd: bare });
+    mkdirSync(repo, { recursive: true });
+    execFileSync('git', ['init', '-b', 'main'], { cwd: repo });
+    execFileSync('git', ['config', 'user.email', 'test@example.com'], { cwd: repo });
+    execFileSync('git', ['config', 'user.name', 'Test User'], { cwd: repo });
+    writeFileSync(join(repo, 'README.md'), '# push demo\n');
+    execFileSync('git', ['add', 'README.md'], { cwd: repo });
+    execFileSync('git', ['commit', '-m', 'chore: init'], { cwd: repo });
+
+    let state = await getRepoState(repo);
+    assert.equal(state.hasRemote, false);
+    await assert.rejects(() => pushChanges(repo), /尚未配置远程仓库/);
+
+    execFileSync('git', ['remote', 'add', 'origin', bare], { cwd: repo });
+    state = await getRepoState(repo);
+    assert.equal(state.hasRemote, true);
+    assert.equal(state.hasUpstream, false);
+
+    const firstPush = await pushChanges(repo);
+    assert.equal(firstPush.remote, 'origin');
+    assert.equal(firstPush.branch, 'main');
+    assert.equal(firstPush.upstreamSet, true);
+    assert.equal(firstPush.state.hasUpstream, true);
+    assert.equal(firstPush.state.ahead, 0);
+
+    writeFileSync(join(repo, 'README.md'), '# push demo v2\n');
+    await stageFiles(repo, ['README.md']);
+    const committed = await commitChanges(repo, { message: 'docs: update readme' });
+    assert.equal(committed.state.ahead, 1);
+
+    const secondPush = await pushChanges(repo);
+    assert.equal(secondPush.upstreamSet, false);
+    assert.equal(secondPush.state.ahead, 0);
+  } finally {
+    rmSync(base, { recursive: true, force: true });
   }
 });
