@@ -36,13 +36,26 @@ Antigravity 2.0 官方 **MCP App** 插件：提供可视化 Git 暂存（`git ad
 
 ## 安装、更新与卸载
 
-### 方式一：通过 GitHub Release 压缩包安装（免编译，推荐）
+### 方式一：让 AI 帮你一键安装（点击代码块右上角复制发给 AI，推荐）
+
+```text
+请帮我安装 Antigravity 插件 Commit Pilot（https://github.com/wuqi-y/agy-commit-pilot）：
+1. 请求公开接口 https://api.github.com/repos/wuqi-y/agy-commit-pilot/releases/latest，获取最新的 agy-commit-pilot-v*.tar.gz 与对应的 .sha256 下载地址（无需 Git 权限或登录）。
+2. 下载压缩包并校验 SHA-256 哈希一致后，将其解压覆盖到插件目录：
+   - macOS / Linux：~/.gemini/config/plugins/agy-commit-pilot
+   - Windows：%USERPROFILE%\.gemini\config\plugins\agy-commit-pilot
+   （确保解压后 plugin.json 位于该目录根目录，且不要删除 ~/.gemini/antigravity/plugin_data/agy-commit-pilot 中的个人配置）
+3. 如果当前处于 Antigravity 运行环境（存在 ANTIGRAVITY_LS_ADDRESS 与 ANTIGRAVITY_CSRF_TOKEN），调用 LanguageServerService/RefreshMcpServers 刷新 agy-commit-pilot_commit-pilot 服务；如果下载 Release 失败，可改为 git clone https://github.com/wuqi-y/agy-commit-pilot.git 后执行 npm install && npm run build && sh ./install.sh。
+4. 安装完成后告诉我结果，并提示我可以重新打开 Commit Pilot 面板。
+```
+
+### 方式二：手动下载 GitHub Release 压缩包安装（免编译）
 
 1. 前往 [GitHub Releases](https://github.com/wuqi-y/agy-commit-pilot/releases/latest) 下载最新的 `agy-commit-pilot-v*.tar.gz` 预构建包。
 2. 解压至插件目录 `~/.gemini/config/plugins/agy-commit-pilot`（Windows 为 `%USERPROFILE%\.gemini\config\plugins\agy-commit-pilot`）。
 3. 后续直接在面板「**配置 → 版本与更新**」即可在线检查 GitHub Release 并一键下载更新（自动校验 SHA-256 哈希，无需本地 Git 或任何 GitHub 权限）。
 
-### 方式二：从源码安装
+### 方式三：从源码安装
 
 #### macOS / Linux / WSL2
 

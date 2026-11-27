@@ -36,13 +36,26 @@ An **Antigravity 2.0 MCP App** plugin for visual Git staging (`git add`), side-b
 
 ## Installation & Updates
 
-### Option 1: Install from GitHub Releases (No build tools required)
+### Option 1: Let AI Install It for You (Click Copy & Paste to Your AI Assistant, Recommended)
+
+```text
+Please install the Antigravity plugin Commit Pilot (https://github.com/wuqi-y/agy-commit-pilot) for me:
+1. Query https://api.github.com/repos/wuqi-y/agy-commit-pilot/releases/latest and find the latest agy-commit-pilot-v*.tar.gz asset and its .sha256 checksum file (no Git credentials required).
+2. Download the archive, verify its SHA-256 checksum, and extract it so plugin.json sits directly under:
+   - macOS / Linux: ~/.gemini/config/plugins/agy-commit-pilot
+   - Windows: %USERPROFILE%\.gemini\config\plugins\agy-commit-pilot
+   (Preserve any existing user data under ~/.gemini/antigravity/plugin_data/agy-commit-pilot.)
+3. If running inside Antigravity (ANTIGRAVITY_LS_ADDRESS and ANTIGRAVITY_CSRF_TOKEN are set), call LanguageServerService/RefreshMcpServers for agy-commit-pilot_commit-pilot. If Release download fails, fall back to cloning the repo and running npm install && npm run build && sh ./install.sh (or install.ps1 on Windows).
+4. Confirm once installed and let me know I can reopen Commit Pilot.
+```
+
+### Option 2: Install Manually from GitHub Releases (No build tools required)
 
 1. Download `agy-commit-pilot-v*.tar.gz` from [GitHub Releases](https://github.com/wuqi-y/agy-commit-pilot/releases/latest).
 2. Extract it into `~/.gemini/config/plugins/agy-commit-pilot` (macOS/Linux) or `%USERPROFILE%\.gemini\config\plugins\agy-commit-pilot` (Windows).
 3. Future updates can be checked and applied in one click inside **Settings → Version & Updates** (verified via SHA-256 checksums, no `git` required).
 
-### Option 2: Install from Source
+### Option 3: Install from Source
 
 #### macOS / Linux / WSL2
 
