@@ -1,0 +1,12 @@
+{
+  "name": "agy-commit-pilot",
+  "displayName": "Commit Pilot",
+  "version": "0.1.0",
+  "description": "Visual Git staging (git add), diff preview, and configurable AI Commit Message generator powered by Antigravity App LS with agy CLI ACP fallback.",
+  "logo": "assets/logo.svg",
+  "suggestedPrompts": [
+    "Open Commit Pilot to review changes and generate a commit message",
+    "Analyze current staged git diff and draft a Conventional Commit message",
+    "Configure custom Commit Pilot prompt template and AI engine"
+  ]
+}

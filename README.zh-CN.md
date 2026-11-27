@@ -1,0 +1,94 @@
+# Commit Pilot (`agy-commit-pilot`)
+
+[English](README.md) | **简体中文**
+
+Antigravity 2.0 官方 **MCP App** 插件：提供可视化 Git 暂存（`git add`）、Unified Diff 预览、可配置 Prompt 的 AI Commit Message 生成（预览编辑、一键复制与确认提交），以及 **Antigravity App LS / `agy CLI ACP` 双引擎自动调度与透明原理标注**。
+
+![Commit Pilot 主界面](docs/screenshots/workspace-dark.png)
+
+## 主要功能
+
+- **官方全局侧栏与右侧栏入口**：通过 MCP App 原生 `global` 与 `aux_pane` 入口挂载，无需修改客户端或开启调试端口。
+- **一键选择当前项目 & 唤醒系统文件选择器**：
+  - 自动发现 **Antigravity 当前项目列表**（读取 `~/.gemini/config/projects/*.json` 并结合近期对话活跃度排序）、工作区根目录与历史仓库。
+  - 支持直接点击按钮**唤醒操作系统原生文件夹选择器**（macOS `osascript`、Windows `FolderBrowserDialog`、Linux `zenity`/`kdialog`），也支持手动输入仓库路径切换。
+- **可折叠快捷分区 & 可拖动分隔面板**：
+  - 左侧采用「**暂存的更改**」「**更改**」可折叠快捷区域，标题栏集成全部暂存/取消暂存图标与计数徽标，文件行支持单文件暂存、取消暂存、丢弃改动与增删行数统计。
+  - 左右文件栏与右侧上下 Diff / Commit 编辑区均支持平滑拖动调整尺寸。
+- **可配置 Prompt 与双模式编辑器**：
+  - 内置「标准中文详尽版（默认）」「English Conventional」「极简单行版」，支持自定义模板变量（`{{diff}}`、`{{stat}}`、`{{branch}}`、`{{recent_commits}}`、`{{files}}`）。
+  - 支持纯文本预览直编与结构化字段编辑（`type`、`scope`、`subject`、`body`），附带生成历史回溯与一键复制。
+- **双引擎调用与原理标注**：
+  1. **首选 Antigravity App**：复用运行中 Antigravity Language Server 的 `ConversationService` 创建临时会话生成结果，并在读取后立即调用 `DeleteConversation` 自动清理，不污染历史会话列表。
+  2. **自动降级 `agy CLI ACP`**：当 App LS 凭证不可用或调用失败时，自动拉起 `agy acp --disable-telemetry` stdio JSON-RPC 会话流式生成，并在界面明确标注实际使用的引擎与降级原因。
+- **安全提交与预加载加速**：
+  - 生成阶段绝不自动执行 `git commit`，仅在手动暂存并二次确认后提交。
+  - MCP 服务启动后自动在后台预热前端资源 `dist/app.html` 与默认仓库状态，面板首屏秒出骨架并静默同步最新变更。
+
+## 界面截图
+
+### 当前项目切换与系统目录选择
+![当前项目切换与系统目录选择](docs/screenshots/project-picker.png)
+
+### Prompt 模板与双引擎配置弹窗
+![Prompt 模板与双引擎配置弹窗](docs/screenshots/settings-modal.png)
+
+## 安装、更新与卸载
+
+### macOS / Linux / WSL2
+
+```bash
+git clone https://github.com/wuqi-y/agy-commit-pilot.git
+cd agy-commit-pilot
+npm install
+npm run build
+
+# 一键安装 / 覆盖更新（保留个人 Prompt 与配置）
+sh ./install.sh
+
+# 开发软链模式（修改源码并刷新 MCP 后立即生效）
+sh ./install.sh --link
+```
+
+### Windows PowerShell
+
+```powershell
+git clone https://github.com/wuqi-y/agy-commit-pilot.git
+cd agy-commit-pilot
+npm install
+npm run build
+
+powershell -NoProfile -ExecutionPolicy Bypass -File .\install.ps1
+```
+
+### 一键卸载
+
+```bash
+# 默认保留个人配置（~/.gemini/antigravity/plugin_data/agy-commit-pilot）
+sh ./uninstall.sh
+
+# 彻底清理插件与全部配置数据
+sh ./uninstall.sh --purge
+```
+
+## 本地开发与测试
+
+```bash
+# 运行单元测试
+npm test
+
+# TypeScript 类型检查与构建单文件 UI (dist/app.html)
+npx tsc --noEmit -p ui/tsconfig.json
+npm run build
+```
+
+## 目录结构
+
+- `server/index.mjs`：MCP Server 主入口（`open_commit_pilot` 及 `app_*` 内部工具、预加载缓存与 UI 资源注册）。
+- `server/project-discovery.mjs`：Antigravity 项目发现、活跃度排序与 Git 仓库识别。
+- `server/dir-picker.mjs`：跨平台原生文件系统目录选择器。
+- `server/git-service.mjs`：Git 状态、Diff 预览、暂存/取消暂存/丢弃与提交封装。
+- `server/ai-engine.mjs`：`app-ls` 与 `cli-acp` 双引擎调度实现。
+- `server/prompt-store.mjs`：配置、自定义 Prompt 与历史记录原子持久化。
+- `sidecars/bridge/main.mjs`：轻量后台桥接进程，同步运行中的 Antigravity LS 运行时信息。
+- `ui/`：基于 React + TypeScript + Vite (`vite-plugin-singlefile`) 构建的 MCP App 前端界面。

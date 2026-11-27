@@ -1,0 +1,18 @@
+#!/usr/bin/env sh
+set -eu
+
+SCRIPT_DIR="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
+NODE_BIN=""
+
+if command -v node >/dev/null 2>&1; then
+  NODE_BIN="$(command -v node)"
+elif [ -x "$HOME/Library/Application Support/Antigravity/bin/agy-node" ]; then
+  NODE_BIN="$HOME/Library/Application Support/Antigravity/bin/agy-node"
+fi
+
+if [ -z "$NODE_BIN" ]; then
+  echo "未找到 Node.js 或 Antigravity 内置 agy-node" >&2
+  exit 1
+fi
+
+exec "$NODE_BIN" "$SCRIPT_DIR/scripts/uninstall.mjs" "$@"
