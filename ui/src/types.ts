@@ -125,4 +125,11 @@ export interface BootstrapPayload {
   updateInfo: UpdateInfo;
   preloaded?: boolean;
   preloadedAgeMs?: number;
+  fromDiskCache?: boolean;
+}
+
+declare global {
+  interface Window {
+    __CP_INITIAL_BOOTSTRAP__?: BootstrapPayload;
+  }
 }

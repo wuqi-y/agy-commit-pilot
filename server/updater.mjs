@@ -352,15 +352,26 @@ export async function applyGithubReleaseUpdate(
     execFileImpl = execFileAsync,
     renameSyncImpl = renameSync,
     dataDir = resolveDefaultDataDir(),
-    repoOverride
+    repoOverride,
+    onProgress
   } = {}
 ) {
+  const report = (status, extra = {}) => {
+    try {
+      onProgress?.({ status, ...extra });
+    } catch {
+      // Ignore progress listener errors.
+    }
+  };
+
+  report('preparing');
   const info = await checkGithubReleaseUpdate(pluginRoot, { fetchImpl, repoOverride });
   if (info.mode === 'link' || info.mode === 'source') {
     return { applied: false, updateInfo: info };
   }
 
   if (info.channel === 'local-source' && info.hasUpdate && info.sourceRoot) {
+    report('installing', { version: info.latestVersion || '' });
     const { installPlugin } = await import('../scripts/install.mjs');
     const result = await installPlugin({ source: info.sourceRoot });
     const nextInfo = await checkGithubReleaseUpdate(pluginRoot, { fetchImpl, repoOverride });
@@ -371,6 +382,7 @@ export async function applyGithubReleaseUpdate(
     return { applied: false, updateInfo: info };
   }
 
+  const targetVersion = info.latestVersion || '';
   const stamp = `${Date.now()}-${process.pid}`;
   const stageRoot = join(dataDir, 'staging', `release-${stamp}`);
   const extractDir = join(stageRoot, 'extracted');
@@ -380,6 +392,7 @@ export async function applyGithubReleaseUpdate(
   mkdirSync(extractDir, { recursive: true });
 
   try {
+    report('downloading', { version: targetVersion });
     const res = await fetchImpl(info.assetUrl, {
       headers: { 'User-Agent': `agy-commit-pilot/${info.currentVersion}` },
       redirect: 'follow',
@@ -393,6 +406,7 @@ export async function applyGithubReleaseUpdate(
       throw new Error('下载的 Release 资源包为空');
     }
 
+    report('verifying', { version: targetVersion });
     if (info.sha256Url) {
       const shaRes = await fetchImpl(info.sha256Url, {
         headers: { 'User-Agent': `agy-commit-pilot/${info.currentVersion}` },
@@ -413,6 +427,7 @@ export async function applyGithubReleaseUpdate(
       }
     }
 
+    report('installing', { version: targetVersion });
     writeFileSync(archivePath, archiveBuf);
     await execFileImpl('tar', ['-xzf', archivePath, '-C', extractDir], { timeout: 30_000 });
 

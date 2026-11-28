@@ -24,7 +24,15 @@ import {
   unstageFiles
 } from './git-service.mjs';
 import { discoverProjectsAndRepos } from './project-discovery.mjs';
+import {
+  injectPreloadIntoHtml,
+  loadBootstrapCache,
+  loadHostTheme,
+  saveBootstrapCache,
+  saveHostTheme
+} from './preload-cache.mjs';
 import { PRESET_PROMPTS, PromptStore } from './prompt-store.mjs';
+import { createUpdateCheckStore } from './update-notice.mjs';
 import {
   applyGithubReleaseUpdate,
   checkGithubReleaseUpdate,
@@ -48,6 +56,7 @@ function parseDataDirArg() {
 }
 
 const store = new PromptStore(parseDataDirArg());
+const updateCheckStore = createUpdateCheckStore(store.dataDir, { pluginRoot: PLUGIN_ROOT });
 const INITIAL_CWD = process.cwd();
 // Move cwd out of PLUGIN_ROOT so Windows does not hold a directory lock during self-updates.
 try {
@@ -106,7 +115,7 @@ let cachedHtmlPath = '';
 let cachedHtmlMtime = 0;
 let cachedHtmlText = '';
 
-function getAppHtml() {
+function getRawAppHtml() {
   const htmlPath = process.env.COMMIT_PILOT_APP_HTML || join(PLUGIN_ROOT, 'dist', 'app.html');
   if (!existsSync(htmlPath)) {
     throw new Error(`UI bundle not found at ${htmlPath}. Run npm run build first.`);
@@ -124,6 +133,45 @@ function getAppHtml() {
 const WARM_CACHE_TTL_MS = 60_000;
 let warmBootstrapCache = null;
 let inflightWarmBootstrap = null;
+let diskBootstrapCacheLoaded = false;
+let diskBootstrapCache = null;
+
+function getDiskBootstrapCache() {
+  if (!diskBootstrapCacheLoaded) {
+    diskBootstrapCacheLoaded = true;
+    diskBootstrapCache = loadBootstrapCache(store.dataDir);
+  }
+  return diskBootstrapCache;
+}
+
+function getInlineBootstrapPayload() {
+  if (warmBootstrapCache?.payload) {
+    return {
+      ...warmBootstrapCache.payload,
+      config: store.getConfig(),
+      preloaded: true,
+      preloadedAgeMs: Date.now() - warmBootstrapCache.at
+    };
+  }
+  const disk = getDiskBootstrapCache();
+  if (disk) {
+    return {
+      ...disk,
+      config: store.getConfig(),
+      preloaded: true,
+      preloadedAgeMs: Math.max(2000, Date.now() - (disk.savedAt || 0)),
+      fromDiskCache: true
+    };
+  }
+  return null;
+}
+
+function getPreloadedAppHtml() {
+  const rawHtml = getRawAppHtml();
+  const hostTheme = loadHostTheme(store.dataDir);
+  const bootstrapPayload = getInlineBootstrapPayload();
+  return injectPreloadIntoHtml(rawHtml, { hostTheme, bootstrapPayload });
+}
 
 function patchWarmCache(patch) {
   if (!warmBootstrapCache?.payload) return;
@@ -163,6 +211,7 @@ function refreshGithubUpdateInBackground() {
     .then((info) => {
       cachedGithubUpdate = info;
       cachedGithubCheckedAt = Date.now();
+      updateCheckStore.recordResult(info);
       patchWarmCache({ updateInfo: info });
       return info;
     })
@@ -233,39 +282,13 @@ async function buildBootstrapPayload(requestedRepoPath) {
 
   if (!requestedRepoPath) {
     warmBootstrapCache = { payload, at: Date.now() };
+    diskBootstrapCacheLoaded = true;
+    diskBootstrapCache = saveBootstrapCache(store.dataDir, payload);
   }
   return payload;
 }
 
-async function getBootstrapPayloadFast(requestedRepoPath) {
-  if (requestedRepoPath) {
-    return buildBootstrapPayload(requestedRepoPath);
-  }
-  if (warmBootstrapCache && Date.now() - warmBootstrapCache.at < WARM_CACHE_TTL_MS) {
-    return {
-      ...warmBootstrapCache.payload,
-      config: store.getConfig(),
-      preloaded: true,
-      preloadedAgeMs: Date.now() - warmBootstrapCache.at
-    };
-  }
-  if (!inflightWarmBootstrap) {
-    inflightWarmBootstrap = buildBootstrapPayload(undefined).finally(() => {
-      inflightWarmBootstrap = null;
-    });
-  }
-  return inflightWarmBootstrap;
-}
-
-function triggerPreload() {
-  try {
-    getAppHtml();
-  } catch {
-    // Ignore missing bundle during non-built test environments.
-  }
-  getEngineAvailability();
-  getCachedUpdateInfo();
-  refreshGithubUpdateInBackground();
+function ensureBackgroundWarmRefresh() {
   if (!inflightWarmBootstrap) {
     inflightWarmBootstrap = buildBootstrapPayload(undefined)
       .catch(() => null)
@@ -273,6 +296,51 @@ function triggerPreload() {
         inflightWarmBootstrap = null;
       });
   }
+  return inflightWarmBootstrap;
+}
+
+async function getBootstrapPayloadFast(requestedRepoPath) {
+  if (requestedRepoPath) {
+    return buildBootstrapPayload(requestedRepoPath);
+  }
+  if (warmBootstrapCache) {
+    const ageMs = Date.now() - warmBootstrapCache.at;
+    if (ageMs >= WARM_CACHE_TTL_MS) {
+      ensureBackgroundWarmRefresh();
+    }
+    return {
+      ...warmBootstrapCache.payload,
+      config: store.getConfig(),
+      preloaded: true,
+      preloadedAgeMs: ageMs
+    };
+  }
+  const disk = getDiskBootstrapCache();
+  if (disk) {
+    ensureBackgroundWarmRefresh();
+    return {
+      ...disk,
+      config: store.getConfig(),
+      preloaded: true,
+      preloadedAgeMs: Math.max(2000, Date.now() - (disk.savedAt || 0)),
+      fromDiskCache: true
+    };
+  }
+  return ensureBackgroundWarmRefresh();
+}
+
+function triggerPreload() {
+  try {
+    getRawAppHtml();
+  } catch {
+    // Ignore missing bundle during non-built test environments.
+  }
+  getDiskBootstrapCache();
+  loadHostTheme(store.dataDir);
+  getEngineAvailability();
+  getCachedUpdateInfo();
+  refreshGithubUpdateInBackground();
+  ensureBackgroundWarmRefresh();
 }
 
 server.registerResource(
@@ -284,7 +352,7 @@ server.registerResource(
     _meta: { ui: { prefersBorder: false } }
   },
   async () => {
-    const html = getAppHtml();
+    const html = getPreloadedAppHtml();
     return {
       contents: [
         {
@@ -374,6 +442,10 @@ server.registerTool(
         repos,
         engineAvailability
       });
+      if (warmBootstrapCache?.payload) {
+        diskBootstrapCache = saveBootstrapCache(store.dataDir, warmBootstrapCache.payload);
+        diskBootstrapCacheLoaded = true;
+      }
       return okResult('ok', {
         repoState: state,
         recentRepos: config.recentRepos,
@@ -433,6 +505,19 @@ server.registerTool(
       const repoState = await getRepoState(repoRoot);
       const config = store.rememberRepo(repoRoot);
       const { projects, repos } = await discoverWorkspaceContext();
+      const engineAvailability = getEngineAvailability();
+      patchWarmCache({
+        activeRepo: repoRoot,
+        repoState,
+        config,
+        projects,
+        repos,
+        engineAvailability
+      });
+      if (warmBootstrapCache?.payload) {
+        diskBootstrapCache = saveBootstrapCache(store.dataDir, warmBootstrapCache.payload);
+        diskBootstrapCacheLoaded = true;
+      }
       return okResult('ok', {
         cancelled: false,
         path: picked.path,
@@ -442,7 +527,7 @@ server.registerTool(
         recentRepos: config.recentRepos,
         projects,
         repos,
-        engineAvailability: getEngineAvailability()
+        engineAvailability
       });
     } catch (err) {
       return errResult(err);
@@ -698,6 +783,27 @@ server.registerTool(
 );
 
 server.registerTool(
+  'app_save_host_theme',
+  {
+    title: 'Save Host Theme Snapshot',
+    description: 'Persist Antigravity host theme mode and CSS tokens for zero-flash preload.',
+    inputSchema: {
+      theme: z.enum(['light', 'dark']).optional(),
+      variables: z.record(z.string(), z.string()).optional()
+    },
+    _meta: APP_ONLY_META
+  },
+  async ({ theme, variables } = {}) => {
+    try {
+      saveHostTheme(store.dataDir, { theme, variables, source: 'mcp-app' });
+      return okResult('ok', { saved: true });
+    } catch (err) {
+      return errResult(err);
+    }
+  }
+);
+
+server.registerTool(
   'app_check_update',
   {
     title: 'Check Plugin Update',
@@ -710,6 +816,7 @@ server.registerTool(
       const updateInfo = await checkGithubReleaseUpdate(PLUGIN_ROOT);
       cachedGithubUpdate = updateInfo;
       cachedGithubCheckedAt = Date.now();
+      updateCheckStore.recordResult(updateInfo);
       patchWarmCache({ updateInfo });
       return okResult('ok', { updateInfo });
     } catch (err) {
@@ -733,6 +840,7 @@ server.registerTool(
       cachedGithubCheckedAt = Date.now();
       cachedUpdateInfo = result.updateInfo;
       cachedUpdateAt = Date.now();
+      updateCheckStore.recordResult(result.updateInfo);
       patchWarmCache({ updateInfo: result.updateInfo });
 
       if (result.applied) {

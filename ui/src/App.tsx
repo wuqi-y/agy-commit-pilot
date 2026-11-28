@@ -35,38 +35,56 @@ function extractStructured<T>(result: unknown): T {
   return r.structuredContent;
 }
 
+function readPreloadedBootstrap(): BootstrapPayload | null {
+  try {
+    const candidate = window.__CP_INITIAL_BOOTSTRAP__;
+    if (candidate && typeof candidate === 'object' && candidate.config && Array.isArray(candidate.presets)) {
+      return candidate;
+    }
+  } catch {
+    // Ignore invalid preloaded payload.
+  }
+  return null;
+}
+
 export function App() {
-  const [boot, setBoot] = useState<BootstrapPayload | null>(null);
-  const [repoState, setRepoState] = useState<RepoState | null>(null);
-  const [projects, setProjects] = useState<ProjectItem[]>([]);
-  const [repos, setRepos] = useState<string[]>([]);
-  const [activeRepo, setActiveRepo] = useState<string>('');
+  const [initialBoot] = useState<BootstrapPayload | null>(() => readPreloadedBootstrap());
+  const [boot, setBoot] = useState<BootstrapPayload | null>(initialBoot);
+  const [repoState, setRepoState] = useState<RepoState | null>(initialBoot?.repoState ?? null);
+  const [projects, setProjects] = useState<ProjectItem[]>(initialBoot?.projects ?? []);
+  const [repos, setRepos] = useState<string[]>(initialBoot?.repos ?? []);
+  const [activeRepo, setActiveRepo] = useState<string>(initialBoot?.activeRepo ?? '');
   const [pickingDir, setPickingDir] = useState(false);
   const [selectedFile, setSelectedFile] = useState<GitFileItem | null>(null);
   const [diffText, setDiffText] = useState('');
   const [loadingDiff, setLoadingDiff] = useState(false);
 
-  const [config, setConfig] = useState<PluginConfig | null>(null);
-  const [presets, setPresets] = useState<PresetPrompt[]>([]);
-  const [availability, setAvailability] = useState<EngineAvailability>({
-    appLsAvailable: false,
-    appLsSource: null,
-    agyCliAvailable: false,
-    agyBinPath: null
-  });
-  const [updateInfo, setUpdateInfo] = useState<UpdateInfo>({
-    currentVersion: '0.1.0',
-    sourceVersion: null,
-    mode: 'copy',
-    sourceRoot: '',
-    hasUpdate: false,
-    reason: ''
-  });
+  const [config, setConfig] = useState<PluginConfig | null>(initialBoot?.config ?? null);
+  const [presets, setPresets] = useState<PresetPrompt[]>(initialBoot?.presets ?? []);
+  const [availability, setAvailability] = useState<EngineAvailability>(
+    initialBoot?.engineAvailability ?? {
+      appLsAvailable: false,
+      appLsSource: null,
+      agyCliAvailable: false,
+      agyBinPath: null
+    }
+  );
+  const [updateInfo, setUpdateInfo] = useState<UpdateInfo>(
+    initialBoot?.updateInfo ?? {
+      currentVersion: '0.1.0',
+      sourceVersion: null,
+      mode: 'copy',
+      sourceRoot: '',
+      hasUpdate: false,
+      reason: ''
+    }
+  );
 
   const [scope, setScope] = useState<'auto' | 'staged' | 'all'>('auto');
   const [commitMessage, setCommitMessage] = useState('');
   const [lastEngineInfo, setLastEngineInfo] = useState<EngineInfo | null>(null);
   const [busy, setBusy] = useState(false);
+  const [refreshing, setRefreshing] = useState(false);
   const [generatingRepos, setGeneratingRepos] = useState<Record<string, boolean>>({});
   const [pushingRepos, setPushingRepos] = useState<Record<string, boolean>>({});
   const [committing, setCommitting] = useState(false);
@@ -79,12 +97,30 @@ export function App() {
   const [sidebarWidth, setSidebarWidth] = useState(268);
   const [editorHeight, setEditorHeight] = useState(250);
   const [draggingSplit, setDraggingSplit] = useState<'vertical' | 'horizontal' | null>(null);
+  const appRef = useRef<HTMLDivElement>(null);
   const mainRef = useRef<HTMLElement>(null);
   const workspaceRef = useRef<HTMLDivElement>(null);
-  const bootstrapReceivedRef = useRef(false);
+  const toolResultReceivedRef = useRef(false);
   const silentRefreshedRef = useRef(false);
-  const activeRepoRef = useRef('');
+  const initialShowRefreshedRef = useRef(false);
+  const lastThemeSigRef = useRef('');
+  const activeRepoRef = useRef(initialBoot?.activeRepo || '');
+  const selectedFileRef = useRef<GitFileItem | null>(selectedFile);
+  selectedFileRef.current = selectedFile;
+  const busyRef = useRef(busy);
+  busyRef.current = busy;
+  const committingRef = useRef(committing);
+  committingRef.current = committing;
+  const pickingDirRef = useRef(pickingDir);
+  pickingDirRef.current = pickingDir;
+  const refreshInFlightRef = useRef(false);
+  const refreshCountRef = useRef(0);
+  const lastRefreshAtRef = useRef(0);
   const repoSwitchSeqRef = useRef(0);
+  const appInstanceRef = useRef<ReturnType<typeof useApp>['app']>(null);
+  const isConnectedRef = useRef(false);
+  const connectWaitersRef = useRef<Array<() => void>>([]);
+  const firstPaintNotifiedRef = useRef(false);
   const draftByRepoRef = useRef<
     Map<string, { message: string; lastEngineInfo: EngineInfo | null; scope: 'auto' | 'staged' | 'all' }>
   >(new Map());
@@ -95,7 +131,6 @@ export function App() {
   const pushing = Boolean(repoState?.repoRoot && pushingRepos[repoState.repoRoot]);
 
   const applyBootstrap = useCallback((payload: BootstrapPayload) => {
-    bootstrapReceivedRef.current = true;
     setBoot(payload);
     setConfig(payload.config);
     setPresets(payload.presets);
@@ -112,6 +147,33 @@ export function App() {
     }
   }, []);
 
+  const syncHostThemeToServer = useCallback(
+    (
+      instance: { callServerTool?: (req: { name: string; arguments: Record<string, unknown> }) => Promise<unknown> } | null | undefined,
+      ctx?: { theme?: string; styles?: { variables?: Record<string, unknown> } } | null
+    ) => {
+      if (!instance?.callServerTool || !ctx) return;
+      const theme = ctx.theme === 'dark' || ctx.theme === 'light' ? ctx.theme : undefined;
+      const rawVars = ctx.styles?.variables;
+      const variables: Record<string, string> = {};
+      if (rawVars && typeof rawVars === 'object') {
+        for (const [k, v] of Object.entries(rawVars)) {
+          if (k.startsWith('--') && typeof v === 'string' && v.trim()) {
+            variables[k] = v.trim();
+          }
+        }
+      }
+      if (!theme && Object.keys(variables).length === 0) return;
+      const sig = JSON.stringify({ theme, variables });
+      if (sig === lastThemeSigRef.current) return;
+      lastThemeSigRef.current = sig;
+      void instance
+        .callServerTool({ name: 'app_save_host_theme', arguments: { theme, variables } })
+        .catch(() => {});
+    },
+    []
+  );
+
   const { app, isConnected, error } = useApp({
     appInfo: { name: 'Commit Pilot', version: '0.1.0' },
     capabilities: {},
@@ -120,6 +182,10 @@ export function App() {
         try {
           const payload = extractStructured<BootstrapPayload>(result);
           if (payload && 'presets' in payload) {
+            toolResultReceivedRef.current = true;
+            if (payload.preloaded) {
+              initialShowRefreshedRef.current = false;
+            }
             applyBootstrap(payload);
           }
         } catch (err) {
@@ -129,20 +195,28 @@ export function App() {
       instance.onhostcontextchanged = (ctx) => {
         if (ctx.theme) applyDocumentTheme(ctx.theme);
         if (ctx.styles?.variables) applyHostStyleVariables(ctx.styles.variables);
+        syncHostThemeToServer(instance, ctx);
       };
     }
   });
 
   useEffect(() => {
+    appInstanceRef.current = app;
+    isConnectedRef.current = Boolean(app && isConnected);
+    if (app && isConnected && connectWaitersRef.current.length > 0) {
+      const waiters = connectWaitersRef.current.splice(0);
+      for (const resolve of waiters) resolve();
+    }
     if (!app || !isConnected) return;
     const ctx = app.getHostContext();
     if (ctx?.theme) applyDocumentTheme(ctx.theme);
     if (ctx?.styles?.variables) applyHostStyleVariables(ctx.styles.variables);
+    syncHostThemeToServer(app, ctx);
 
-    if (!boot && !bootstrapReceivedRef.current) {
+    if (!boot) {
       // Short grace period for host ontoolresult; server deduplicates warm/in-flight bootstrap.
       const timer = setTimeout(() => {
-        if (bootstrapReceivedRef.current) return;
+        if (toolResultReceivedRef.current) return;
         app
           .callServerTool({ name: 'app_bootstrap', arguments: {} })
           .then((res) => applyBootstrap(extractStructured<BootstrapPayload>(res)))
@@ -150,7 +224,65 @@ export function App() {
       }, 25);
       return () => clearTimeout(timer);
     }
-  }, [app, isConnected, boot, applyBootstrap]);
+
+    if (boot.fromDiskCache && !silentRefreshedRef.current) {
+      const timer = setTimeout(() => {
+        if (toolResultReceivedRef.current || silentRefreshedRef.current) return;
+        silentRefreshedRef.current = true;
+        refreshCountRef.current += 1;
+        refreshInFlightRef.current = true;
+        lastRefreshAtRef.current = Date.now();
+        setRefreshing(true);
+        app
+          .callServerTool({ name: 'app_bootstrap', arguments: {} })
+          .then((res) => {
+            if (!toolResultReceivedRef.current) {
+              applyBootstrap(extractStructured<BootstrapPayload>(res));
+            }
+          })
+          .catch(() => {})
+          .finally(() => {
+            refreshCountRef.current = Math.max(0, refreshCountRef.current - 1);
+            if (refreshCountRef.current === 0) {
+              refreshInFlightRef.current = false;
+              setRefreshing(false);
+            }
+          });
+      }, 40);
+      return () => clearTimeout(timer);
+    }
+  }, [app, isConnected, boot, applyBootstrap, syncHostThemeToServer]);
+
+  useEffect(() => {
+    if (!config || firstPaintNotifiedRef.current) return;
+    firstPaintNotifiedRef.current = true;
+    const notifyReady = () => {
+      const msg = { type: 'cp-first-paint-ready' };
+      try {
+        window.parent?.postMessage(msg, '*');
+      } catch {
+        // Ignore postMessage failure outside iframe host.
+      }
+      try {
+        if (window.top && window.top !== window.parent) {
+          window.top.postMessage(msg, '*');
+        }
+      } catch {
+        // Ignore cross-origin top postMessage failure.
+      }
+    };
+    if (typeof requestAnimationFrame === 'function') {
+      let raf2 = 0;
+      const raf1 = requestAnimationFrame(() => {
+        raf2 = requestAnimationFrame(notifyReady);
+      });
+      return () => {
+        cancelAnimationFrame(raf1);
+        if (raf2) cancelAnimationFrame(raf2);
+      };
+    }
+    notifyReady();
+  }, [config]);
 
   const startVerticalResize = useCallback((e: React.PointerEvent<HTMLDivElement>) => {
     e.preventDefault();
@@ -204,11 +336,26 @@ export function App() {
 
   const callTool = useCallback(
     async <T,>(name: string, args: Record<string, unknown>): Promise<T> => {
-      if (!app) throw new Error('尚未连接到 MCP 宿主');
-      const res = await app.callServerTool({ name, arguments: args });
+      if (!appInstanceRef.current || !isConnectedRef.current) {
+        await new Promise<void>((resolve, reject) => {
+          const timer = setTimeout(() => {
+            const idx = connectWaitersRef.current.indexOf(onReady);
+            if (idx >= 0) connectWaitersRef.current.splice(idx, 1);
+            reject(new Error('尚未连接到 MCP 宿主'));
+          }, 3000);
+          const onReady = () => {
+            clearTimeout(timer);
+            resolve();
+          };
+          connectWaitersRef.current.push(onReady);
+        });
+      }
+      const instance = appInstanceRef.current;
+      if (!instance) throw new Error('尚未连接到 MCP 宿主');
+      const res = await instance.callServerTool({ name, arguments: args });
       return extractStructured<T>(res);
     },
-    [app]
+    []
   );
 
   const loadFileDiff = useCallback(
@@ -254,9 +401,13 @@ export function App() {
   }, []);
 
   const refreshRepo = useCallback(
-    async (targetRepo = activeRepo, { silent = false }: { silent?: boolean } = {}) => {
+    async (targetRepo = activeRepoRef.current, { silent = false }: { silent?: boolean } = {}) => {
       if (!targetRepo) return;
       const seq = silent ? repoSwitchSeqRef.current : ++repoSwitchSeqRef.current;
+      refreshCountRef.current += 1;
+      refreshInFlightRef.current = true;
+      lastRefreshAtRef.current = Date.now();
+      setRefreshing(true);
       if (!silent) {
         setBusy(true);
         setBanner(null);
@@ -283,15 +434,16 @@ export function App() {
         if (res.projects) setProjects(res.projects);
         setRepos((prev) => [...new Set([res.repoState.repoRoot, ...(res.repos || []), ...res.recentRepos, ...prev])]);
 
-        if (!switched && selectedFile) {
+        const currentSelected = selectedFileRef.current;
+        if (!switched && currentSelected) {
           const allFiles = [
             ...res.repoState.staged,
             ...res.repoState.unstaged,
             ...res.repoState.untracked
           ];
           const match =
-            allFiles.find((f) => f.path === selectedFile.path && f.scope === selectedFile.scope) ||
-            allFiles.find((f) => f.path === selectedFile.path) ||
+            allFiles.find((f) => f.path === currentSelected.path && f.scope === currentSelected.scope) ||
+            allFiles.find((f) => f.path === currentSelected.path) ||
             null;
           setSelectedFile(match);
           if (match) await loadFileDiff(res.repoState.repoRoot, match);
@@ -302,21 +454,122 @@ export function App() {
           setBanner({ kind: 'error', text: (err as Error).message });
         }
       } finally {
+        refreshCountRef.current = Math.max(0, refreshCountRef.current - 1);
+        if (refreshCountRef.current === 0) {
+          refreshInFlightRef.current = false;
+          setRefreshing(false);
+        }
         if (!silent && seq === repoSwitchSeqRef.current) {
           setBusy(false);
         }
       }
     },
-    [activeRepo, applyRepoTransition, callTool, loadFileDiff, selectedFile]
+    [applyRepoTransition, callTool, loadFileDiff]
   );
 
-  useEffect(() => {
-    if (!app || !isConnected || !boot || silentRefreshedRef.current) return;
-    if (boot.preloaded && (boot.preloadedAgeMs ?? 0) > 1500 && boot.activeRepo) {
-      silentRefreshedRef.current = true;
-      refreshRepo(boot.activeRepo, { silent: true }).catch(() => {});
+  const triggerShowRefresh = useCallback(() => {
+    if (
+      !app ||
+      !isConnected ||
+      busyRef.current ||
+      committingRef.current ||
+      pickingDirRef.current ||
+      refreshInFlightRef.current
+    ) {
+      return;
     }
-  }, [app, isConnected, boot, refreshRepo]);
+    if (Date.now() - lastRefreshAtRef.current < 800) {
+      return;
+    }
+    if (activeRepoRef.current) {
+      void refreshRepo(activeRepoRef.current, { silent: true });
+      return;
+    }
+
+    refreshCountRef.current += 1;
+    refreshInFlightRef.current = true;
+    lastRefreshAtRef.current = Date.now();
+    setRefreshing(true);
+    app
+      .callServerTool({ name: 'app_bootstrap', arguments: {} })
+      .then((res) => applyBootstrap(extractStructured<BootstrapPayload>(res)))
+      .catch(() => {})
+      .finally(() => {
+        refreshCountRef.current = Math.max(0, refreshCountRef.current - 1);
+        if (refreshCountRef.current === 0) {
+          refreshInFlightRef.current = false;
+          setRefreshing(false);
+        }
+      });
+  }, [app, isConnected, refreshRepo, applyBootstrap]);
+
+  useEffect(() => {
+    if (!app || !isConnected || !boot || initialShowRefreshedRef.current) return;
+    initialShowRefreshedRef.current = true;
+    if (!boot.fromDiskCache) {
+      if (activeRepoRef.current) {
+        void refreshRepo(activeRepoRef.current, { silent: true });
+      } else {
+        triggerShowRefresh();
+      }
+    }
+  }, [app, isConnected, boot, refreshRepo, triggerShowRefresh]);
+
+  useEffect(() => {
+    appInstanceRef.current = app;
+    isConnectedRef.current = Boolean(app && isConnected);
+    if (app && isConnected && connectWaitersRef.current.length > 0) {
+      const waiters = connectWaitersRef.current.splice(0);
+      for (const resolve of waiters) resolve();
+    }
+    if (!app || !isConnected) return;
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'visible') {
+        triggerShowRefresh();
+      }
+    };
+    const onFocusOrShow = () => {
+      triggerShowRefresh();
+    };
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    window.addEventListener('focus', onFocusOrShow);
+    window.addEventListener('pageshow', onFocusOrShow);
+
+    let resizeObserver: ResizeObserver | null = null;
+    let intersectionObserver: IntersectionObserver | null = null;
+    const el = appRef.current;
+    if (el && typeof ResizeObserver === 'function') {
+      let wasHidden = el.offsetWidth === 0 || el.offsetHeight === 0;
+      resizeObserver = new ResizeObserver((entries) => {
+        const rect = entries[0]?.contentRect;
+        const isHidden = !rect || rect.width === 0 || rect.height === 0;
+        if (wasHidden && !isHidden) {
+          triggerShowRefresh();
+        }
+        wasHidden = isHidden;
+      });
+      resizeObserver.observe(el);
+    }
+    if (el && typeof IntersectionObserver === 'function') {
+      let wasOut = false;
+      intersectionObserver = new IntersectionObserver((entries) => {
+        const visible = Boolean(entries[0]?.isIntersecting);
+        if (wasOut && visible) {
+          triggerShowRefresh();
+        }
+        wasOut = !visible;
+      });
+      intersectionObserver.observe(el);
+    }
+
+    return () => {
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+      window.removeEventListener('focus', onFocusOrShow);
+      window.removeEventListener('pageshow', onFocusOrShow);
+      resizeObserver?.disconnect();
+      intersectionObserver?.disconnect();
+    };
+  }, [app, isConnected, triggerShowRefresh]);
 
   const handleRefreshProjects = useCallback(async () => {
     const res = await callTool<{ projects: ProjectItem[]; repos: string[] }>('app_list_projects', {});
@@ -364,6 +617,7 @@ export function App() {
       }
 
       repoSwitchSeqRef.current += 1;
+      lastRefreshAtRef.current = Date.now();
       applyRepoTransition(res.repoState);
       if (res.projects) setProjects(res.projects);
       if (res.engineAvailability) setAvailability(res.engineAvailability);
@@ -624,7 +878,7 @@ export function App() {
     return <div className="cp-empty">连接失败：{error.message}</div>;
   }
 
-  if (!isConnected || !config) {
+  if (!config) {
     return (
       <div className="cp-app">
         <header className="cp-topbar">
@@ -674,7 +928,7 @@ export function App() {
   }
 
   return (
-    <div className="cp-app">
+    <div className="cp-app" ref={appRef}>
       <header className="cp-topbar">
         <div className="cp-topbar-left">
           <div className="cp-brand">
@@ -744,7 +998,7 @@ export function App() {
             disabled={busy || !activeRepo}
             onClick={() => refreshRepo(activeRepo)}
           >
-            <RefreshCw size={13} /> 刷新
+            <RefreshCw size={13} className={refreshing ? 'cp-spin' : ''} /> 刷新
           </button>
 
           <button

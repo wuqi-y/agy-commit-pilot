@@ -28,6 +28,18 @@ html[data-theme="dark"] {
   --cp-border: var(--color-border-primary, rgba(255, 255, 255, 0.12));
 }
 
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --cp-bg: var(--color-background-primary, #111215);
+    --cp-bg-soft: var(--color-background-secondary, #181a1f);
+    --cp-bg-elevated: var(--color-background-tertiary, #22252c);
+    --cp-text: var(--color-text-primary, #f4f4f5);
+    --cp-text-muted: var(--color-text-secondary, #a1a1aa);
+    --cp-text-subtle: var(--color-text-tertiary, #71717a);
+    --cp-border: var(--color-border-primary, rgba(255, 255, 255, 0.12));
+  }
+}
+
 * {
   box-sizing: border-box;
 }
