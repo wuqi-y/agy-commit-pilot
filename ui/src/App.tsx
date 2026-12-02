@@ -11,6 +11,11 @@ import { EngineBadge } from './components/EngineBadge';
 import { FileTreePane } from './components/FileTreePane';
 import { RepoSelector } from './components/RepoSelector';
 import { SettingsModal } from './components/SettingsModal';
+import {
+  DEFAULT_EDITOR_HEIGHT,
+  clampManualEditorHeight,
+  computeAutoEditorHeight
+} from './editorLayout';
 import type {
   BootstrapPayload,
   EngineAvailability,
@@ -95,11 +100,13 @@ export function App() {
     canPush?: boolean;
   } | null>(null);
   const [sidebarWidth, setSidebarWidth] = useState(268);
-  const [editorHeight, setEditorHeight] = useState(250);
+  const [editorHeight, setEditorHeight] = useState(DEFAULT_EDITOR_HEIGHT);
+  const [autoFitSeq, setAutoFitSeq] = useState(0);
   const [draggingSplit, setDraggingSplit] = useState<'vertical' | 'horizontal' | null>(null);
   const appRef = useRef<HTMLDivElement>(null);
   const mainRef = useRef<HTMLElement>(null);
   const workspaceRef = useRef<HTMLDivElement>(null);
+  const userResizedEditorRef = useRef(false);
   const toolResultReceivedRef = useRef(false);
   const silentRefreshedRef = useRef(false);
   const initialShowRefreshedRef = useRef(false);
@@ -311,6 +318,7 @@ export function App() {
 
   const startHorizontalResize = useCallback((e: React.PointerEvent<HTMLDivElement>) => {
     e.preventDefault();
+    userResizedEditorRef.current = true;
     setDraggingSplit('horizontal');
     const prevUserSelect = document.body.style.userSelect;
     document.body.style.userSelect = 'none';
@@ -318,8 +326,7 @@ export function App() {
     const onMove = (ev: PointerEvent) => {
       if (!workspaceRef.current) return;
       const rect = workspaceRef.current.getBoundingClientRect();
-      const maxHeight = Math.max(200, rect.height - 130);
-      const next = Math.max(165, Math.min(maxHeight, rect.bottom - ev.clientY));
+      const next = clampManualEditorHeight(rect.bottom - ev.clientY, rect.height);
       setEditorHeight(next);
     };
 
@@ -333,6 +340,31 @@ export function App() {
     window.addEventListener('pointermove', onMove);
     window.addEventListener('pointerup', onUp);
   }, []);
+
+  const handleAutoFitEditorHeight = useCallback(
+    (
+      desiredPanelHeight: number,
+      opts?: { force?: boolean; growOnly?: boolean; hasMessage?: boolean }
+    ) => {
+      const force = Boolean(opts?.force);
+      const growOnly = Boolean(opts?.growOnly);
+      if (!force && userResizedEditorRef.current) return;
+      if (force) {
+        userResizedEditorRef.current = false;
+      }
+      const workspaceHeight = workspaceRef.current?.getBoundingClientRect().height ?? 0;
+      const next = computeAutoEditorHeight(
+        desiredPanelHeight,
+        workspaceHeight,
+        opts?.hasMessage ?? true
+      );
+      setEditorHeight((prev) => {
+        if (growOnly && next <= prev) return prev;
+        return Math.abs(prev - next) >= 2 ? next : prev;
+      });
+    },
+    []
+  );
 
   const callTool = useCallback(
     async <T,>(name: string, args: Record<string, unknown>): Promise<T> => {
@@ -390,6 +422,7 @@ export function App() {
       setCommitMessage(restored?.message ?? '');
       setLastEngineInfo(restored?.lastEngineInfo ?? null);
       setScope(restored?.scope ?? 'auto');
+      setAutoFitSeq((n) => n + 1);
       setSelectedFile(null);
       setDiffText('');
     }
@@ -759,6 +792,7 @@ export function App() {
       if (activeRepoRef.current === targetRepo) {
         setCommitMessage(res.message);
         setLastEngineInfo(res.engineInfo);
+        setAutoFitSeq((n) => n + 1);
       } else {
         const existingDraft = draftByRepoRef.current.get(targetRepo);
         draftByRepoRef.current.set(targetRepo, {
@@ -815,6 +849,7 @@ export function App() {
       setSelectedFile(null);
       setDiffText('');
       setCommitMessage('');
+      setAutoFitSeq((n) => n + 1);
       draftByRepoRef.current.set(res.state.repoRoot, {
         message: '',
         lastEngineInfo: null,
@@ -919,7 +954,7 @@ export function App() {
             <div className="cp-splitter-h" />
             <section className="cp-commit-panel">
               <div className="cp-skeleton" style={{ height: 30, width: 160 }} />
-              <div className="cp-skeleton" style={{ height: 96 }} />
+              <div className="cp-skeleton" style={{ flex: 1, minHeight: 112 }} />
             </section>
           </div>
         </main>
@@ -1101,6 +1136,8 @@ export function App() {
             committing={committing}
             lastEngineInfo={lastEngineInfo}
             history={repoHistory}
+            autoFitSeq={autoFitSeq}
+            onAutoFitHeight={handleAutoFitEditorHeight}
             onGenerate={() => handleGenerate()}
             onCommit={handleCommit}
             onStageAllAndGenerate={handleStageAllAndGenerate}

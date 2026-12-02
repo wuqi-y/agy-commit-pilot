@@ -22,6 +22,69 @@ const __dirname = dirname(fileURLToPath(import.meta.url));
 export const PLUGIN_ROOT = resolve(__dirname, '..');
 export const DEFAULT_GITHUB_REPO = 'wuqi-y/agy-commit-pilot';
 
+const apiEtagCache = new Map();
+let apiRateLimitUntilMs = 0;
+
+export function clearGithubReleaseCache() {
+  apiEtagCache.clear();
+  apiRateLimitUntilMs = 0;
+}
+
+function getHeader(res, name) {
+  const headers = res?.headers;
+  if (!headers) return '';
+  if (typeof headers.get === 'function') {
+    return headers.get(name) || '';
+  }
+  const target = name.toLowerCase();
+  for (const [k, v] of Object.entries(headers)) {
+    if (k.toLowerCase() === target) {
+      return Array.isArray(v) ? String(v[0] ?? '') : String(v ?? '');
+    }
+  }
+  return '';
+}
+
+function resolveGithubToken(tokenOverride) {
+  const candidates = [
+    tokenOverride,
+    process.env.COMMIT_PILOT_GITHUB_TOKEN,
+    process.env.GITHUB_TOKEN,
+    process.env.GH_TOKEN
+  ];
+  for (const candidate of candidates) {
+    if (typeof candidate === 'string' && candidate.trim()) {
+      return candidate.trim();
+    }
+  }
+  return '';
+}
+
+function isRateLimitResponse(status, detail, res) {
+  if (status === 429) return true;
+  if (status !== 403) return false;
+  return /rate limit/i.test(String(detail || '')) || getHeader(res, 'x-ratelimit-remaining') === '0';
+}
+
+function computeRateLimitCooldownMs(res) {
+  const resetRaw = getHeader(res, 'x-ratelimit-reset');
+  const resetSec = Number(resetRaw);
+  if (Number.isFinite(resetSec) && resetSec > 0) {
+    const delta = resetSec * 1000 - Date.now();
+    if (delta > 0) {
+      return Math.min(Math.max(delta, 60_000), 60 * 60_000);
+    }
+  }
+  return 15 * 60_000;
+}
+
+function formatGithubApiError(status, detail, res, { fallbackFailed = false } = {}) {
+  if (isRateLimitResponse(status, detail, res)) {
+    return `GitHub API 请求频率受限（HTTP ${status}）${fallbackFailed ? '，且网页回退通道不可用' : ''}，请切换代理节点、稍后重试或前往 Releases 手动下载`;
+  }
+  return `GitHub API HTTP ${status}${detail ? `: ${detail.slice(0, 120)}` : ''}`;
+}
+
 export { sha256Bytes };
 
 export function readInstalledManifest(pluginRoot = PLUGIN_ROOT) {
@@ -186,48 +249,251 @@ export function checkLocalSourceUpdate(pluginRoot = PLUGIN_ROOT) {
   };
 }
 
+function buildReleaseUpdateInfo({
+  localInfo,
+  repository,
+  checkedAt,
+  releaseTag,
+  releaseName,
+  releaseNotes,
+  releaseUrl,
+  publishedAt,
+  bundleAsset,
+  shaAsset
+}) {
+  const currentVersion = localInfo.currentVersion;
+  const latestVersion = releaseTag.replace(/^v/i, '') || currentVersion;
+  const remoteNewer = compareSemver(latestVersion, currentVersion) > 0;
+  const isReadonlyMode = localInfo.mode === 'link' || localInfo.mode === 'source';
+
+  if (!remoteNewer && localInfo.hasUpdate) {
+    return {
+      ...localInfo,
+      releaseTag,
+      releaseUrl: releaseUrl || `https://github.com/${repository}/releases`,
+      checkedAt
+    };
+  }
+
+  let reason = `当前 v${currentVersion} 已是最新正式版`;
+  if (remoteNewer) {
+    if (isReadonlyMode) {
+      reason = `发现 GitHub 新版本 ${releaseTag}（当前为 ${localInfo.mode} 开发模式，请手动拉取更新）`;
+    } else if (!bundleAsset?.browser_download_url) {
+      reason = `发现 GitHub 新版本 ${releaseTag}，但该 Release 缺少预构建 .tar.gz 资源包`;
+    } else {
+      reason = `发现 GitHub 新版本 ${releaseTag}，支持一键在线更新`;
+    }
+  }
+
+  return {
+    ...localInfo,
+    repository,
+    channel: 'github-release',
+    latestVersion,
+    releaseTag,
+    releaseName: releaseName || releaseTag,
+    releaseNotes: typeof releaseNotes === 'string' ? releaseNotes.trim().slice(0, 1200) : '',
+    releaseUrl: releaseUrl || `https://github.com/${repository}/releases`,
+    publishedAt: publishedAt || '',
+    assetName: bundleAsset?.name || '',
+    assetUrl: bundleAsset?.browser_download_url || '',
+    assetSize: typeof bundleAsset?.size === 'number' ? bundleAsset.size : 0,
+    sha256Url: shaAsset?.browser_download_url || '',
+    hasUpdate: remoteNewer,
+    canAutoApply: Boolean(remoteNewer && !isReadonlyMode && bundleAsset?.browser_download_url),
+    checkedAt,
+    reason
+  };
+}
+
+async function probeReleaseAsset(fetchImpl, url, userAgent) {
+  try {
+    const res = await fetchImpl(url, {
+      method: 'HEAD',
+      headers: { 'User-Agent': userAgent },
+      redirect: 'manual',
+      signal: AbortSignal.timeout(8000)
+    });
+    return res.status === 200 || (res.status >= 300 && res.status < 400) || res.status === 405;
+  } catch {
+    return false;
+  }
+}
+
+async function fetchLatestReleaseViaWebRedirect({ repository, currentVersion, fetchImpl }) {
+  const userAgent = `agy-commit-pilot/${currentVersion}`;
+  const latestPageUrl = `https://github.com/${repository}/releases/latest`;
+  const res = await fetchImpl(latestPageUrl, {
+    headers: {
+      'User-Agent': userAgent,
+      Accept: 'text/html,application/xhtml+xml'
+    },
+    redirect: 'manual',
+    signal: AbortSignal.timeout(8000)
+  });
+
+  if (res.status === 404) {
+    return { notFound: true };
+  }
+
+  let candidateUrl = '';
+  if (res.status >= 300 && res.status < 400) {
+    candidateUrl = getHeader(res, 'location');
+  } else if (res.ok && res.url) {
+    candidateUrl = res.url;
+  } else {
+    throw new Error(`GitHub Releases 网页通道返回 HTTP ${res.status}`);
+  }
+
+  const tagMatch = String(candidateUrl || '').match(/\/releases\/tag\/([^/?#]+)/i);
+  if (!tagMatch) {
+    if (/\/releases\/?$/i.test(String(candidateUrl || ''))) {
+      return { notFound: true };
+    }
+    throw new Error('无法从 GitHub Releases 重定向地址解析版本号');
+  }
+
+  const releaseTag = decodeURIComponent(tagMatch[1]).trim();
+  const latestVersion = releaseTag.replace(/^v/i, '') || currentVersion;
+  const releaseUrl = `https://github.com/${repository}/releases/tag/${encodeURIComponent(releaseTag)}`;
+  const remoteNewer = compareSemver(latestVersion, currentVersion) > 0;
+
+  let bundleAsset = null;
+  let shaAsset = null;
+  if (remoteNewer) {
+    const assetName = `agy-commit-pilot-v${latestVersion}.tar.gz`;
+    const assetUrl = `https://github.com/${repository}/releases/download/${encodeURIComponent(releaseTag)}/${assetName}`;
+    const shaName = `${assetName}.sha256`;
+    const shaUrl = `${assetUrl}.sha256`;
+    const hasAsset = await probeReleaseAsset(fetchImpl, assetUrl, userAgent);
+    if (hasAsset) {
+      bundleAsset = { name: assetName, browser_download_url: assetUrl, size: 0 };
+      const hasSha = await probeReleaseAsset(fetchImpl, shaUrl, userAgent);
+      shaAsset = hasSha ? { name: shaName, browser_download_url: shaUrl } : null;
+    }
+  }
+
+  return {
+    notFound: false,
+    releaseTag,
+    releaseName: releaseTag,
+    releaseNotes: '',
+    releaseUrl,
+    publishedAt: '',
+    bundleAsset,
+    shaAsset
+  };
+}
+
 export async function checkGithubReleaseUpdate(
   pluginRoot = PLUGIN_ROOT,
-  { fetchImpl = fetch, repoOverride } = {}
+  { fetchImpl = fetch, repoOverride, token, useCache = true } = {}
 ) {
   const localInfo = checkLocalSourceUpdate(pluginRoot);
   const currentVersion = localInfo.currentVersion;
   const repository = parseGithubRepo(pluginRoot, repoOverride);
   const checkedAt = new Date().toISOString();
   const apiUrl = `https://api.github.com/repos/${repository}/releases/latest`;
+  const resolvedToken = resolveGithubToken(token);
+  const userAgent = `agy-commit-pilot/${currentVersion}`;
+
+  const toNoReleaseResult = () => {
+    if (localInfo.hasUpdate) return { ...localInfo, checkedAt };
+    return {
+      ...localInfo,
+      repository,
+      channel: 'github-release',
+      latestVersion: currentVersion,
+      releaseUrl: `https://github.com/${repository}/releases`,
+      hasUpdate: false,
+      canAutoApply: false,
+      checkedAt,
+      reason: 'GitHub 仓库暂无已发布的 Release 版本'
+    };
+  };
+
+  const toWebRedirectResult = (webRelease) => {
+    if (webRelease.notFound) return toNoReleaseResult();
+    return buildReleaseUpdateInfo({
+      localInfo,
+      repository,
+      checkedAt,
+      releaseTag: webRelease.releaseTag,
+      releaseName: webRelease.releaseName,
+      releaseNotes: webRelease.releaseNotes,
+      releaseUrl: webRelease.releaseUrl,
+      publishedAt: webRelease.publishedAt,
+      bundleAsset: webRelease.bundleAsset,
+      shaAsset: webRelease.shaAsset
+    });
+  };
 
   try {
+    if (!resolvedToken && useCache && Date.now() < apiRateLimitUntilMs) {
+      try {
+        const webRelease = await fetchLatestReleaseViaWebRedirect({
+          repository,
+          currentVersion,
+          fetchImpl
+        });
+        return toWebRedirectResult(webRelease);
+      } catch {
+        throw new Error(
+          'GitHub API 请求频率受限（HTTP 403），且网页回退通道不可用，请切换代理节点、稍后重试或前往 Releases 手动下载'
+        );
+      }
+    }
+
+    const headers = {
+      Accept: 'application/vnd.github+json',
+      'User-Agent': userAgent
+    };
+    if (resolvedToken) {
+      headers.Authorization = `Bearer ${resolvedToken}`;
+    }
+    const cached = useCache ? apiEtagCache.get(apiUrl) : null;
+    if (cached?.etag) {
+      headers['If-None-Match'] = cached.etag;
+    }
+
     const res = await fetchImpl(apiUrl, {
-      headers: {
-        Accept: 'application/vnd.github+json',
-        'User-Agent': `agy-commit-pilot/${currentVersion}`
-      },
+      headers,
       signal: AbortSignal.timeout(8000)
     });
 
-    if (res.status === 404) {
-      if (localInfo.hasUpdate) return { ...localInfo, checkedAt };
-      return {
-        ...localInfo,
-        repository,
-        channel: 'github-release',
-        latestVersion: currentVersion,
-        releaseUrl: `https://github.com/${repository}/releases`,
-        hasUpdate: false,
-        canAutoApply: false,
-        checkedAt,
-        reason: 'GitHub 仓库暂无已发布的 Release 版本'
-      };
-    }
-
-    if (!res.ok) {
+    let release = null;
+    if (res.status === 304 && cached?.release) {
+      release = cached.release;
+    } else if (res.status === 404) {
+      return toNoReleaseResult();
+    } else if (res.status === 403 || res.status === 429) {
       const detail = await res.text().catch(() => '');
-      throw new Error(`GitHub API HTTP ${res.status}${detail ? `: ${detail.slice(0, 120)}` : ''}`);
+      if (!resolvedToken && useCache && isRateLimitResponse(res.status, detail, res)) {
+        apiRateLimitUntilMs = Date.now() + computeRateLimitCooldownMs(res);
+      }
+      try {
+        const webRelease = await fetchLatestReleaseViaWebRedirect({
+          repository,
+          currentVersion,
+          fetchImpl
+        });
+        return toWebRedirectResult(webRelease);
+      } catch {
+        throw new Error(formatGithubApiError(res.status, detail, res, { fallbackFailed: true }));
+      }
+    } else if (!res.ok) {
+      const detail = await res.text().catch(() => '');
+      throw new Error(formatGithubApiError(res.status, detail, res));
+    } else {
+      release = await res.json();
+      const etag = getHeader(res, 'etag');
+      if (useCache && etag) {
+        apiEtagCache.set(apiUrl, { etag, release });
+      }
     }
 
-    const release = await res.json();
     const releaseTag = String(release?.tag_name || '').trim();
-    const latestVersion = releaseTag.replace(/^v/i, '') || currentVersion;
     const assets = Array.isArray(release?.assets) ? release.assets : [];
 
     const bundleAsset =
@@ -240,48 +506,18 @@ export async function checkGithubReleaseUpdate(
         null
       : null;
 
-    const remoteNewer = compareSemver(latestVersion, currentVersion) > 0;
-    const isReadonlyMode = localInfo.mode === 'link' || localInfo.mode === 'source';
-
-    if (!remoteNewer && localInfo.hasUpdate) {
-      return {
-        ...localInfo,
-        releaseTag,
-        releaseUrl: release?.html_url || `https://github.com/${repository}/releases`,
-        checkedAt
-      };
-    }
-
-    let reason = `当前 v${currentVersion} 已是最新正式版`;
-    if (remoteNewer) {
-      if (isReadonlyMode) {
-        reason = `发现 GitHub 新版本 ${releaseTag}（当前为 ${localInfo.mode} 开发模式，请手动拉取更新）`;
-      } else if (!bundleAsset?.browser_download_url) {
-        reason = `发现 GitHub 新版本 ${releaseTag}，但该 Release 缺少预构建 .tar.gz 资源包`;
-      } else {
-        reason = `发现 GitHub 新版本 ${releaseTag}，支持一键在线更新`;
-      }
-    }
-
-    return {
-      ...localInfo,
+    return buildReleaseUpdateInfo({
+      localInfo,
       repository,
-      channel: 'github-release',
-      latestVersion,
+      checkedAt,
       releaseTag,
       releaseName: release?.name || releaseTag,
-      releaseNotes: typeof release?.body === 'string' ? release.body.trim().slice(0, 1200) : '',
-      releaseUrl: release?.html_url || `https://github.com/${repository}/releases`,
-      publishedAt: release?.published_at || '',
-      assetName: bundleAsset?.name || '',
-      assetUrl: bundleAsset?.browser_download_url || '',
-      assetSize: typeof bundleAsset?.size === 'number' ? bundleAsset.size : 0,
-      sha256Url: shaAsset?.browser_download_url || '',
-      hasUpdate: remoteNewer,
-      canAutoApply: Boolean(remoteNewer && !isReadonlyMode && bundleAsset?.browser_download_url),
-      checkedAt,
-      reason
-    };
+      releaseNotes: release?.body,
+      releaseUrl: release?.html_url,
+      publishedAt: release?.published_at,
+      bundleAsset,
+      shaAsset
+    });
   } catch (err) {
     if (localInfo.hasUpdate) {
       return {
@@ -353,6 +589,8 @@ export async function applyGithubReleaseUpdate(
     renameSyncImpl = renameSync,
     dataDir = resolveDefaultDataDir(),
     repoOverride,
+    token,
+    useCache = true,
     onProgress
   } = {}
 ) {
@@ -365,7 +603,7 @@ export async function applyGithubReleaseUpdate(
   };
 
   report('preparing');
-  const info = await checkGithubReleaseUpdate(pluginRoot, { fetchImpl, repoOverride });
+  const info = await checkGithubReleaseUpdate(pluginRoot, { fetchImpl, repoOverride, token, useCache });
   if (info.mode === 'link' || info.mode === 'source') {
     return { applied: false, updateInfo: info };
   }
@@ -374,7 +612,7 @@ export async function applyGithubReleaseUpdate(
     report('installing', { version: info.latestVersion || '' });
     const { installPlugin } = await import('../scripts/install.mjs');
     const result = await installPlugin({ source: info.sourceRoot });
-    const nextInfo = await checkGithubReleaseUpdate(pluginRoot, { fetchImpl, repoOverride });
+    const nextInfo = await checkGithubReleaseUpdate(pluginRoot, { fetchImpl, repoOverride, token, useCache });
     return { applied: true, result, updateInfo: nextInfo };
   }
 

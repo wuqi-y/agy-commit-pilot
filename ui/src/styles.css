@@ -489,7 +489,7 @@ body,
 
 .cp-workspace {
   display: grid;
-  grid-template-rows: minmax(130px, 1fr) 6px var(--cp-editor-height, 250px);
+  grid-template-rows: minmax(130px, 1fr) 6px min(var(--cp-editor-height, 320px), max(180px, calc(100% - 136px)));
   min-width: 0;
   min-height: 0;
 }
@@ -597,6 +597,43 @@ body,
   .cp-struct-grid {
     grid-template-columns: 1fr;
   }
+}
+
+.cp-commit-panel > .cp-row,
+.cp-commit-panel > .cp-banner {
+  flex-shrink: 0;
+}
+
+.cp-commit-history {
+  flex-shrink: 0;
+  max-height: 150px;
+  overflow: auto;
+  border: 1px solid var(--cp-border);
+  border-radius: 8px;
+  background: var(--cp-bg);
+  padding: 6px;
+}
+
+.cp-commit-textarea {
+  flex: 1 1 auto;
+  min-height: 112px;
+  resize: none;
+}
+
+.cp-struct-editor {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.cp-struct-editor > .cp-struct-grid {
+  flex-shrink: 0;
+}
+
+.cp-commit-textarea-body {
+  min-height: 84px;
 }
 
 .cp-banner {

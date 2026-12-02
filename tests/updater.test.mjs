@@ -5,7 +5,11 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { applyGithubReleaseUpdate, checkGithubReleaseUpdate } from '../server/updater.mjs';
+import {
+  applyGithubReleaseUpdate,
+  checkGithubReleaseUpdate,
+  clearGithubReleaseCache
+} from '../server/updater.mjs';
 
 function makeInstalledPlugin(root, version = '0.1.0') {
   mkdirSync(join(root, 'server'), { recursive: true });
@@ -222,6 +226,310 @@ test('applyGithubReleaseUpdate falls back to in-place-sync when directory rename
     assert.equal(existsSync(join(pluginDir, 'obsolete.txt')), false);
     assert.ok(existsSync(join(pluginDir, 'node_modules', 'demo-dep', 'index.js')));
   } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('checkGithubReleaseUpdate falls back to web redirect on API 403 rate limit and honors cooldown', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'cp-upd-fallback-'));
+  clearGithubReleaseCache();
+  try {
+    const pluginDir = join(dir, 'plugin');
+    makeInstalledPlugin(pluginDir, '0.1.0');
+
+    const calls = [];
+    const fakeFetch = async (url, init = {}) => {
+      calls.push({ url, method: init.method || 'GET' });
+      if (url === 'https://api.github.com/repos/example/agy-commit-pilot/releases/latest') {
+        return {
+          ok: false,
+          status: 403,
+          headers: new Headers({ 'x-ratelimit-remaining': '0' }),
+          text: async () => '{"message":"API rate limit exceeded for 31.58.133.188"}'
+        };
+      }
+      if (url === 'https://github.com/example/agy-commit-pilot/releases/latest') {
+        assert.equal(init.redirect, 'manual');
+        return {
+          ok: false,
+          status: 302,
+          headers: new Headers({
+            location: 'https://github.com/example/agy-commit-pilot/releases/tag/v0.2.5'
+          })
+        };
+      }
+      if (
+        init.method === 'HEAD' &&
+        url === 'https://github.com/example/agy-commit-pilot/releases/download/v0.2.5/agy-commit-pilot-v0.2.5.tar.gz'
+      ) {
+        assert.equal(init.redirect, 'manual');
+        return { ok: false, status: 302 };
+      }
+      if (
+        init.method === 'HEAD' &&
+        url ===
+          'https://github.com/example/agy-commit-pilot/releases/download/v0.2.5/agy-commit-pilot-v0.2.5.tar.gz.sha256'
+      ) {
+        assert.equal(init.redirect, 'manual');
+        return { ok: false, status: 302 };
+      }
+      throw new Error(`Unexpected request: ${init.method || 'GET'} ${url}`);
+    };
+
+    const info = await checkGithubReleaseUpdate(pluginDir, { fetchImpl: fakeFetch });
+    assert.equal(info.hasUpdate, true);
+    assert.equal(info.canAutoApply, true);
+    assert.equal(info.latestVersion, '0.2.5');
+    assert.equal(info.releaseTag, 'v0.2.5');
+    assert.equal(info.assetName, 'agy-commit-pilot-v0.2.5.tar.gz');
+    assert.equal(
+      info.assetUrl,
+      'https://github.com/example/agy-commit-pilot/releases/download/v0.2.5/agy-commit-pilot-v0.2.5.tar.gz'
+    );
+    assert.equal(
+      info.sha256Url,
+      'https://github.com/example/agy-commit-pilot/releases/download/v0.2.5/agy-commit-pilot-v0.2.5.tar.gz.sha256'
+    );
+    assert.equal(info.error, undefined);
+    assert.equal(calls.filter((c) => c.url.includes('api.github.com')).length, 1);
+
+    // Subsequent unauthenticated check during cooldown skips api.github.com and uses web redirect directly.
+    calls.length = 0;
+    const secondInfo = await checkGithubReleaseUpdate(pluginDir, { fetchImpl: fakeFetch });
+    assert.equal(secondInfo.hasUpdate, true);
+    assert.equal(secondInfo.latestVersion, '0.2.5');
+    assert.equal(calls.filter((c) => c.url.includes('api.github.com')).length, 0);
+  } finally {
+    clearGithubReleaseCache();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('checkGithubReleaseUpdate handles missing tarball on web fallback and friendly error when both fail', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'cp-upd-fallback-err-'));
+  clearGithubReleaseCache();
+  try {
+    const pluginDir = join(dir, 'plugin');
+    makeInstalledPlugin(pluginDir, '0.1.0');
+
+    const missingAssetFetch = async (url, init = {}) => {
+      if (url.startsWith('https://api.github.com/')) {
+        return {
+          ok: false,
+          status: 403,
+          headers: new Headers({ 'x-ratelimit-remaining': '0' }),
+          text: async () => '{"message":"API rate limit exceeded"}'
+        };
+      }
+      if (url === 'https://github.com/example/agy-commit-pilot/releases/latest') {
+        return {
+          ok: false,
+          status: 302,
+          headers: new Headers({
+            location: 'https://github.com/example/agy-commit-pilot/releases/tag/v0.2.6'
+          })
+        };
+      }
+      if (init.method === 'HEAD') {
+        return { ok: false, status: 404 };
+      }
+      throw new Error(`Unexpected request: ${url}`);
+    };
+
+    const missingInfo = await checkGithubReleaseUpdate(pluginDir, {
+      fetchImpl: missingAssetFetch,
+      useCache: false
+    });
+    assert.equal(missingInfo.hasUpdate, true);
+    assert.equal(missingInfo.canAutoApply, false);
+    assert.match(missingInfo.reason, /缺少预构建 \.tar\.gz/);
+
+    clearGithubReleaseCache();
+    const bothFailFetch = async (url) => {
+      if (url.startsWith('https://api.github.com/')) {
+        return {
+          ok: false,
+          status: 403,
+          headers: new Headers({ 'x-ratelimit-remaining': '0' }),
+          text: async () => '{"message":"API rate limit exceeded for 31.58.133.188"}'
+        };
+      }
+      return { ok: false, status: 503 };
+    };
+
+    const failInfo = await checkGithubReleaseUpdate(pluginDir, {
+      fetchImpl: bothFailFetch,
+      useCache: false
+    });
+    assert.equal(failInfo.hasUpdate, false);
+    assert.match(failInfo.error, /HTTP 403/);
+    assert.match(failInfo.error, /请求频率受限/);
+    assert.doesNotMatch(failInfo.error, /\{"message":/);
+  } finally {
+    clearGithubReleaseCache();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('checkGithubReleaseUpdate caches ETag and reuses cached release on 304 Not Modified', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'cp-upd-etag-'));
+  clearGithubReleaseCache();
+  try {
+    const pluginDir = join(dir, 'plugin');
+    makeInstalledPlugin(pluginDir, '0.1.0');
+
+    let step = 0;
+    const seenIfNoneMatch = [];
+    const fakeFetch = async (_url, init = {}) => {
+      step += 1;
+      seenIfNoneMatch.push(init.headers?.['If-None-Match'] || '');
+      if (step === 1) {
+        return {
+          ok: true,
+          status: 200,
+          headers: new Headers({ etag: '"etag-v020"' }),
+          json: async () => ({
+            tag_name: 'v0.2.0',
+            name: 'v0.2.0',
+            html_url: 'https://github.com/example/agy-commit-pilot/releases/tag/v0.2.0',
+            assets: [
+              {
+                name: 'agy-commit-pilot-v0.2.0.tar.gz',
+                browser_download_url: 'https://downloads.example/agy-commit-pilot-v0.2.0.tar.gz',
+                size: 12345
+              }
+            ]
+          })
+        };
+      }
+      return { ok: false, status: 304 };
+    };
+
+    const first = await checkGithubReleaseUpdate(pluginDir, { fetchImpl: fakeFetch });
+    const second = await checkGithubReleaseUpdate(pluginDir, { fetchImpl: fakeFetch });
+
+    assert.deepEqual(seenIfNoneMatch, ['', '"etag-v020"']);
+    assert.equal(first.hasUpdate, true);
+    assert.equal(first.latestVersion, '0.2.0');
+    assert.equal(second.hasUpdate, true);
+    assert.equal(second.latestVersion, '0.2.0');
+    assert.equal(second.assetName, 'agy-commit-pilot-v0.2.0.tar.gz');
+  } finally {
+    clearGithubReleaseCache();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('checkGithubReleaseUpdate sends Bearer token and bypasses unauthenticated cooldown', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'cp-upd-token-'));
+  clearGithubReleaseCache();
+  try {
+    const pluginDir = join(dir, 'plugin');
+    makeInstalledPlugin(pluginDir, '0.1.0');
+
+    const authHeaders = [];
+    const fakeFetch = async (url, init = {}) => {
+      if (url.startsWith('https://api.github.com/')) {
+        authHeaders.push(init.headers?.Authorization || '');
+        if (!init.headers?.Authorization) {
+          return {
+            ok: false,
+            status: 403,
+            headers: new Headers({ 'x-ratelimit-remaining': '0' }),
+            text: async () => '{"message":"API rate limit exceeded"}'
+          };
+        }
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            tag_name: 'v0.2.1',
+            name: 'v0.2.1',
+            assets: [
+              {
+                name: 'agy-commit-pilot-v0.2.1.tar.gz',
+                browser_download_url: 'https://downloads.example/agy-commit-pilot-v0.2.1.tar.gz'
+              }
+            ]
+          })
+        };
+      }
+      if (url === 'https://github.com/example/agy-commit-pilot/releases/latest') {
+        return {
+          ok: false,
+          status: 302,
+          headers: new Headers({
+            location: 'https://github.com/example/agy-commit-pilot/releases/tag/v0.2.1'
+          })
+        };
+      }
+      if (init.method === 'HEAD') {
+        return { ok: false, status: 302 };
+      }
+      throw new Error(`Unexpected request: ${url}`);
+    };
+
+    // Trigger unauthenticated cooldown first.
+    await checkGithubReleaseUpdate(pluginDir, { fetchImpl: fakeFetch });
+    // Token call should still hit api.github.com with Bearer token.
+    const authed = await checkGithubReleaseUpdate(pluginDir, {
+      fetchImpl: fakeFetch,
+      token: 'ghp_test123'
+    });
+    assert.deepEqual(authHeaders, ['', 'Bearer ghp_test123']);
+    assert.equal(authed.hasUpdate, true);
+    assert.equal(authed.latestVersion, '0.2.1');
+  } finally {
+    clearGithubReleaseCache();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('applyGithubReleaseUpdate completes update end-to-end when API returns 403 rate limit', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'cp-upd-apply-403-'));
+  clearGithubReleaseCache();
+  try {
+    const pluginDir = join(dir, 'plugin');
+    const dataDir = join(dir, 'data');
+    makeInstalledPlugin(pluginDir, '0.1.0');
+    const { buf, sha } = makeReleaseArchive(dir, '0.2.4');
+
+    const fakeFetch = async (url, init = {}) => {
+      if (url.startsWith('https://api.github.com/')) {
+        return {
+          ok: false,
+          status: 403,
+          headers: new Headers({ 'x-ratelimit-remaining': '0' }),
+          text: async () => '{"message":"API rate limit exceeded for 31.58.133.188"}'
+        };
+      }
+      if (url === 'https://github.com/example/agy-commit-pilot/releases/latest') {
+        return {
+          ok: false,
+          status: 302,
+          headers: new Headers({
+            location: 'https://github.com/example/agy-commit-pilot/releases/tag/v0.2.4'
+          })
+        };
+      }
+      if (init.method === 'HEAD') {
+        return { ok: false, status: 302 };
+      }
+      if (url.endsWith('.sha256')) {
+        return { ok: true, status: 200, text: async () => `${sha}  agy-commit-pilot-v0.2.4.tar.gz\n` };
+      }
+      if (url.endsWith('.tar.gz')) {
+        return { ok: true, status: 200, arrayBuffer: async () => buf };
+      }
+      throw new Error(`Unexpected URL: ${url}`);
+    };
+
+    const res = await applyGithubReleaseUpdate(pluginDir, { fetchImpl: fakeFetch, dataDir });
+    assert.equal(res.applied, true);
+    assert.equal(res.version, '0.2.4');
+    assert.match(readFileSync(join(pluginDir, 'dist', 'app.html'), 'utf8'), /v2/);
+  } finally {
+    clearGithubReleaseCache();
     rmSync(dir, { recursive: true, force: true });
   }
 });

@@ -1,5 +1,6 @@
 import { Check, ClipboardCopy, GitCommit, History, Sparkles } from 'lucide-react';
-import { useMemo, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { TEXTAREA_SCROLL_BUFFER } from '../editorLayout';
 import type { EngineInfo, HistoryRecord, RepoState } from '../types';
 import { CustomSelect } from './CustomSelect';
 
@@ -62,6 +63,11 @@ interface Props {
   committing: boolean;
   lastEngineInfo: EngineInfo | null;
   history: HistoryRecord[];
+  autoFitSeq: number;
+  onAutoFitHeight?: (
+    desiredPanelHeight: number,
+    opts?: { force?: boolean; growOnly?: boolean; hasMessage?: boolean }
+  ) => void;
   onGenerate: () => void;
   onCommit: (amend: boolean) => void;
   onStageAllAndGenerate: () => void;
@@ -77,6 +83,8 @@ export function CommitEditor({
   committing,
   lastEngineInfo,
   history,
+  autoFitSeq,
+  onAutoFitHeight,
   onGenerate,
   onCommit,
   onStageAllAndGenerate
@@ -86,12 +94,129 @@ export function CommitEditor({
   const [confirmingCommit, setConfirmingCommit] = useState(false);
   const [amend, setAmend] = useState(false);
   const [showHistory, setShowHistory] = useState(false);
+  const [localFitSeq, setLocalFitSeq] = useState(0);
+
+  const panelRef = useRef<HTMLElement>(null);
+  const topRowRef = useRef<HTMLDivElement>(null);
+  const bottomRowRef = useRef<HTMLDivElement>(null);
+  const structGridRef = useRef<HTMLDivElement>(null);
+  const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const prevForceKeyRef = useRef('');
+  const prevEditModeRef = useRef<'raw' | 'structured'>(editMode);
+  const lastTextareaWidthRef = useRef(0);
+  const messageRef = useRef(message);
+  messageRef.current = message;
 
   const parsed = useMemo(() => parseConventionalCommit(message), [message]);
   const firstLineLength = (message.split('\n')[0] || '').length;
 
   const stagedCount = repoState?.staged.length ?? 0;
   const totalChanges = (repoState?.staged.length ?? 0) + (repoState?.unstaged.length ?? 0) + (repoState?.untracked.length ?? 0);
+
+  const measureDesiredPanelHeight = useCallback(
+    (opts?: { resetScrollTop?: boolean }): number | null => {
+      const panel = panelRef.current;
+      const ta = textareaRef.current;
+      if (!panel || !ta) return null;
+
+      const panelStyle = window.getComputedStyle(panel);
+      const taStyle = window.getComputedStyle(ta);
+      const paddingY =
+        (parseFloat(panelStyle.paddingTop) || 0) + (parseFloat(panelStyle.paddingBottom) || 0);
+      const gap = parseFloat(panelStyle.rowGap) || 8;
+      const topRowH = topRowRef.current?.offsetHeight ?? 30;
+      const bottomRowH = bottomRowRef.current?.offsetHeight ?? 30;
+      const structExtraH =
+        editMode === 'structured' && structGridRef.current
+          ? structGridRef.current.offsetHeight + 8
+          : 0;
+
+      const prevHeight = ta.style.height;
+      const prevFlex = ta.style.flex;
+      const prevMinHeight = ta.style.minHeight;
+      const prevOverflowY = ta.style.overflowY;
+      const prevScrollTop = ta.scrollTop;
+
+      let scrollH = 0;
+      try {
+        ta.style.overflowY = 'hidden';
+        ta.style.flex = '0 0 auto';
+        ta.style.minHeight = '0px';
+        ta.style.height = '0px';
+        scrollH = ta.scrollHeight;
+      } finally {
+        ta.style.height = prevHeight;
+        ta.style.flex = prevFlex;
+        ta.style.minHeight = prevMinHeight;
+        ta.style.overflowY = prevOverflowY;
+        ta.scrollTop = opts?.resetScrollTop ? 0 : prevScrollTop;
+      }
+
+      const borderY =
+        (parseFloat(taStyle.borderTopWidth) || 0) + (parseFloat(taStyle.borderBottomWidth) || 0);
+      const desiredTextareaH = Math.ceil(scrollH + borderY + TEXTAREA_SCROLL_BUFFER);
+
+      return Math.ceil(paddingY + gap * 2 + topRowH + bottomRowH + structExtraH + desiredTextareaH);
+    },
+    [editMode]
+  );
+
+  useLayoutEffect(() => {
+    if (!onAutoFitHeight) return;
+    const forceKey = `${autoFitSeq}:${localFitSeq}`;
+    const hasMessage = Boolean(message.trim());
+    const isForced = prevForceKeyRef.current !== forceKey;
+    const isModeSwitch = prevEditModeRef.current !== editMode;
+
+    if (isForced) {
+      prevForceKeyRef.current = forceKey;
+      prevEditModeRef.current = editMode;
+      const measured = measureDesiredPanelHeight({ resetScrollTop: true });
+      if (measured !== null) {
+        onAutoFitHeight(measured, { force: true, hasMessage });
+      }
+      return;
+    }
+
+    if (isModeSwitch) {
+      prevEditModeRef.current = editMode;
+      if (!hasMessage) return;
+      const measured = measureDesiredPanelHeight({ resetScrollTop: false });
+      if (measured !== null) {
+        onAutoFitHeight(measured, { force: false, hasMessage: true });
+      }
+      return;
+    }
+
+    const ta = textareaRef.current;
+    if (!hasMessage || !ta) return;
+    if (ta.scrollHeight > ta.clientHeight + 2) {
+      const measured = measureDesiredPanelHeight({ resetScrollTop: false });
+      if (measured !== null) {
+        onAutoFitHeight(measured, { force: false, growOnly: true, hasMessage: true });
+      }
+    }
+  }, [message, editMode, autoFitSeq, localFitSeq, measureDesiredPanelHeight, onAutoFitHeight]);
+
+  useEffect(() => {
+    const ta = textareaRef.current;
+    if (!ta || typeof ResizeObserver !== 'function') return;
+    lastTextareaWidthRef.current = ta.clientWidth;
+
+    const observer = new ResizeObserver((entries) => {
+      const newWidth = entries[0]?.contentRect.width ?? ta.clientWidth;
+      if (Math.abs(newWidth - lastTextareaWidthRef.current) < 4) return;
+      lastTextareaWidthRef.current = newWidth;
+      if (!messageRef.current.trim() || !onAutoFitHeight) return;
+      const measured = measureDesiredPanelHeight({ resetScrollTop: false });
+      if (measured !== null) {
+        onAutoFitHeight(measured, { force: false, hasMessage: true });
+      }
+    });
+
+    observer.observe(ta);
+    return () => observer.disconnect();
+  }, [editMode, measureDesiredPanelHeight, onAutoFitHeight]);
 
   async function handleCopy() {
     if (!message.trim()) return;
@@ -112,8 +237,8 @@ export function CommitEditor({
   }
 
   return (
-    <section className="cp-commit-panel">
-      <div className="cp-row">
+    <section ref={panelRef} className="cp-commit-panel">
+      <div ref={topRowRef} className="cp-row">
         <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
           <button
             type="button"
@@ -179,16 +304,7 @@ export function CommitEditor({
       </div>
 
       {showHistory && history.length > 0 && (
-        <div
-          style={{
-            maxHeight: 150,
-            overflow: 'auto',
-            border: '1px solid var(--cp-border)',
-            borderRadius: 8,
-            background: 'var(--cp-bg)',
-            padding: 6
-          }}
-        >
+        <div className="cp-commit-history">
           {history.map((item) => (
             <div
               key={item.id}
@@ -196,6 +312,7 @@ export function CommitEditor({
               onClick={() => {
                 onChangeMessage(item.message);
                 setShowHistory(false);
+                setLocalFitSeq((n) => n + 1);
               }}
             >
               <span className="cp-pill">{item.engine === 'app-ls' ? 'App' : 'ACP'}</span>
@@ -208,15 +325,16 @@ export function CommitEditor({
 
       {editMode === 'raw' ? (
         <textarea
-          className="cp-textarea"
-          rows={6}
+          ref={textareaRef}
+          className="cp-textarea cp-commit-textarea"
+          rows={8}
           value={message}
           onChange={(e) => onChangeMessage(e.target.value)}
           placeholder="点击「生成 Commit Msg」后将在此显示标准 Commit（支持预览与直接修改，不会自动提交）..."
         />
       ) : (
-        <div style={{ display: 'grid', gap: 8 }}>
-          <div className="cp-struct-grid">
+        <div className="cp-struct-editor">
+          <div ref={structGridRef} className="cp-struct-grid">
             <CustomSelect
               fullWidth
               value={parsed.type}
@@ -243,8 +361,9 @@ export function CommitEditor({
             />
           </div>
           <textarea
-            className="cp-textarea"
-            rows={4}
+            ref={textareaRef}
+            className="cp-textarea cp-commit-textarea cp-commit-textarea-body"
+            rows={6}
             value={parsed.body}
             onChange={(e) =>
               onChangeMessage(formatConventionalCommit({ ...parsed, body: e.target.value }))
@@ -254,7 +373,7 @@ export function CommitEditor({
         </div>
       )}
 
-      <div className="cp-row">
+      <div ref={bottomRowRef} className="cp-row">
         <div className="cp-muted" style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
           <span style={{ color: firstLineLength > 72 ? 'var(--cp-warn)' : undefined }}>
             首行长度：{firstLineLength} / 72
