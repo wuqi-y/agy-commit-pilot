@@ -151,6 +151,20 @@ test('pickDirectory normalizes selected path and handles user cancellation', asy
     }
   });
   assert.deepEqual(cancelled, { cancelled: true, path: null });
+
+  let capturedWinArgs = null;
+  let capturedWinOpts = null;
+  const winPicked = await pickDirectory({
+    platform: 'win32',
+    execFileImpl: async (_cmd, args, opts) => {
+      capturedWinArgs = args;
+      capturedWinOpts = opts;
+      return { stdout: 'C:\\Users\\张三\\LinkDeck\\\r\n', stderr: '' };
+    }
+  });
+  assert.deepEqual(winPicked, { cancelled: false, path: 'C:\\Users\\张三\\LinkDeck' });
+  assert.ok(capturedWinArgs.some((a) => String(a).includes('UTF8Encoding')));
+  assert.equal(capturedWinOpts.windowsHide, true);
 });
 
 test('PromptStore retains up to 20 history records per repository without evicting other projects', () => {

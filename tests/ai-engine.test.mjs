@@ -6,7 +6,8 @@ import {
   cleanModelOutput,
   extractTextFromTranscript,
   generateCommitMessage,
-  generateWithAgyAcp
+  generateWithAgyAcp,
+  resolveAgyBinary
 } from '../server/ai-engine.mjs';
 
 test('cleanModelOutput strips surrounding markdown fences', () => {
@@ -109,4 +110,113 @@ test('generateWithAgyAcp exchanges ACP initialize, session/new, and session/prom
 
   assert.equal(out.message, 'feat(acp): stream ok');
   assert.equal(out.engineInfo.engine, 'cli-acp');
+});
+
+test('resolveAgyBinary finds Windows LOCALAPPDATA agy.exe under non-ASCII username without calling where', () => {
+  const expected = 'C:\\Users\\张三\\AppData\\Local\\agy\\bin\\agy.exe';
+  let whereCalled = false;
+  const found = resolveAgyBinary({
+    platform: 'win32',
+    homeDir: 'C:\\Users\\张三',
+    env: {
+      LocalAppData: 'C:\\Users\\张三\\AppData\\Local',
+      Path: 'C:\\Windows\\System32'
+    },
+    existsSyncImpl: (p) => p === expected,
+    spawnSyncImpl: () => {
+      whereCalled = true;
+      return { status: 0, stdout: 'C:\\Users\\\uFFFD\uFFFD\\AppData\\Local\\agy\\bin\\agy.exe\r\n' };
+    }
+  });
+
+  assert.equal(found, expected);
+  assert.equal(whereCalled, false);
+});
+
+test('resolveAgyBinary scans Unicode PATH on Windows and prefers .exe over .cmd', () => {
+  const exePath = 'D:\\工具\\agy bin\\agy.exe';
+  const cmdPath = 'D:\\工具\\agy bin\\agy.cmd';
+  let whereCalled = false;
+  const found = resolveAgyBinary({
+    platform: 'win32',
+    homeDir: 'C:\\Users\\张三',
+    env: {
+      LocalAppData: 'C:\\Users\\张三\\AppData\\Local',
+      Path: 'C:\\Windows\\System32;"D:\\工具\\agy bin"'
+    },
+    existsSyncImpl: (p) => p === exePath || p === cmdPath,
+    spawnSyncImpl: () => {
+      whereCalled = true;
+      return { status: 1, stdout: '' };
+    }
+  });
+
+  assert.equal(found, exePath);
+  assert.equal(whereCalled, false);
+});
+
+test('resolveAgyBinary ignores garbled non-existent paths returned by Windows where fallback', () => {
+  const found = resolveAgyBinary({
+    platform: 'win32',
+    homeDir: 'C:\\Users\\张三',
+    env: {
+      LOCALAPPDATA: 'C:\\Users\\张三\\AppData\\Local',
+      PATH: 'C:\\Windows\\System32'
+    },
+    existsSyncImpl: () => false,
+    spawnSyncImpl: () => ({
+      status: 0,
+      stdout: 'C:\\Users\\\uFFFD\uFFFD\\AppData\\Local\\agy\\bin\\agy.exe\r\n'
+    })
+  });
+
+  assert.equal(found, null);
+});
+
+test('generateWithAgyAcp wraps Windows .cmd binaries via cmd.exe and hides console window', async () => {
+  const calls = [];
+  const fakeSpawn = (cmd, args, opts) => {
+    calls.push({ cmd, args, opts });
+    const child = new EventEmitter();
+    child.stdin = new PassThrough();
+    child.stdout = new PassThrough();
+    child.stderr = new PassThrough();
+    child.kill = () => {};
+
+    let buf = '';
+    child.stdin.on('data', (chunk) => {
+      buf += chunk.toString('utf8');
+      let idx;
+      while ((idx = buf.indexOf('\n')) >= 0) {
+        const line = buf.slice(0, idx).trim();
+        buf = buf.slice(idx + 1);
+        if (!line) continue;
+        const msg = JSON.parse(line);
+        if (msg.method === 'initialize') {
+          child.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { protocolVersion: 1 } }) + '\n');
+        } else if (msg.method === 'session/new') {
+          child.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { sessionId: 's1' } }) + '\n');
+        } else if (msg.method === 'session/prompt') {
+          child.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { text: 'fix(win): cmd ok' } }) + '\n');
+        }
+      }
+    });
+    return child;
+  };
+
+  const out = await generateWithAgyAcp({
+    prompt: 'diff',
+    cwd: 'C:\\Users\\张三\\repo',
+    platform: 'win32',
+    agyBin: 'C:\\Users\\张三\\AppData\\Local\\agy\\bin\\agy.cmd',
+    spawnImpl: fakeSpawn
+  });
+
+  assert.equal(out.message, 'fix(win): cmd ok');
+  assert.equal(calls.length, 1);
+  assert.match(calls[0].cmd, /cmd\.exe$/i);
+  assert.deepEqual(calls[0].args.slice(0, 3), ['/d', '/s', '/c']);
+  assert.equal(calls[0].args[3], '""C:\\Users\\张三\\AppData\\Local\\agy\\bin\\agy.cmd" acp --disable-telemetry"');
+  assert.equal(calls[0].opts.windowsHide, true);
+  assert.equal(calls[0].opts.windowsVerbatimArguments, true);
 });

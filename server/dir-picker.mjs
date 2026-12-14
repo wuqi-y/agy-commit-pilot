@@ -67,11 +67,13 @@ export async function pickDirectory({
 
   if (platform === 'win32') {
     const psScript = [
+      '[Console]::OutputEncoding = New-Object System.Text.UTF8Encoding $false',
+      '$OutputEncoding = [Console]::OutputEncoding',
       'Add-Type -AssemblyName System.Windows.Forms',
       '$dialog = New-Object System.Windows.Forms.FolderBrowserDialog',
       '$dialog.Description = "选择本地 Git 仓库目录"',
       '$dialog.ShowNewFolderButton = $false',
-      'if ($env:COMMIT_PILOT_PICKER_DEFAULT -and (Test-Path $env:COMMIT_PILOT_PICKER_DEFAULT)) {',
+      'if ($env:COMMIT_PILOT_PICKER_DEFAULT -and (Test-Path -LiteralPath $env:COMMIT_PILOT_PICKER_DEFAULT)) {',
       '  $dialog.SelectedPath = $env:COMMIT_PILOT_PICKER_DEFAULT',
       '}',
       'if ($dialog.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {',
@@ -86,6 +88,7 @@ export async function pickDirectory({
         {
           timeout: PICKER_TIMEOUT_MS,
           encoding: 'utf8',
+          windowsHide: true,
           env: { ...process.env, COMMIT_PILOT_PICKER_DEFAULT: startDir }
         }
       );
